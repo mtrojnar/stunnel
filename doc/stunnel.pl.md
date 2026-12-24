@@ -659,6 +659,8 @@ Jeżeli **stunnel** ma zostać użyty w trybie *inetd*, gdzie za odebranie poł�
 
         Wsparcie dla aplikacji <https://www.capwin.org/>
 
+        Uwierzytelnienie po stronie serwera z pustym hasłem jest odrzucane, zamiast być wysyłane do serwera LDAP jako *unauthenticated bind* RFC 4513, na który niektóre serwery odpowiadają sukcesem, ustanawiając anonimowy stan autoryzacji (RFC 4513 6.3.1).
+
     -   *capwinctrl*
 
         Wsparcie dla aplikacji <https://www.capwin.org/>
@@ -669,7 +671,13 @@ Jeżeli **stunnel** ma zostać użyty w trybie *inetd*, gdzie za odebranie poł�
 
         Negocjacja RFC 2817 - *Upgrading to TLS Within HTTP/1.1*, rozdział 5.2 - *Requesting a Tunnel with CONNECT*
 
-        Ten protokół jest wspierany wyłącznie w trybie klienckim.
+        W trybie klienckim cel żądania CONNECT określa opcja *protocolHost*.
+
+        W trybie serwera **stunnel** działa jako proxy HTTP CONNECT: cel (HOST:PORT) podany w żądaniu CONNECT klienta jest rozwiązywany i używany jako zdalny punkt końcowy połączenia, a opcja *connect* usługi jest ignorowana.
+
+        Bez uwierzytelniania klientów jest to otwarte proxy. Należy je udostępniać wyłącznie w zaufanych sieciach, najlepiej z weryfikacją certyfikatu klienta TLS. **stunnel** ustala adres docelowy i odpowiada na żądanie CONNECT przed negocjacją TLS. Odpowiedź "200 OK" oznacza, że filtr zaakceptował adres, a nie że nawiązano połączenie. Połączenie z serwerem docelowym następuje dopiero po negocjacji TLS.
+
+        **stunnel** odpowiada "403 Forbidden" dla adresów pętli zwrotnej i adresów nieokreślonych (również w alternatywnych zapisach), adresów IPv6 ze wskazanym interfejsem oraz ścieżek gniazd uniksowych. Filtr ten nie zastępuje reguł dostępu do sieci: nie blokuje całych zakresów adresów prywatnych ani adresów IPv4 o zasięgu łącza. Może także dopuścić adres samego hosta inny niż adres pętli zwrotnej.
 
     -   *imap*
 
@@ -879,6 +887,8 @@ Jeżeli **stunnel** ma zostać użyty w trybie *inetd*, gdzie za odebranie poł�
 
     Parametr określa maksymalną liczbę pozycji wewnętrznej pamięci podręcznej sesji.
 
+    Przy wczesnym wyborze usługi na podstawie SNI limit *sessionCacheSize* usługi nadrzędnej jest wspólny dla niej i wszystkich jej usług podrzędnych. Ustawienie *sessionCacheSize* w usłudze podrzędnej nie wprowadza osobnego limitu.
+
     Wartość 0 oznacza brak ograniczenia rozmiaru. Nie jest to zalecane dla systemów produkcyjnych z uwagi na ryzyko ataku DoS przez wyczerpanie pamięci RAM.
 
 -   **sessionCacheTimeout** = LICZBA_SEKUND
@@ -893,9 +903,13 @@ Jeżeli **stunnel** ma zostać użyty w trybie *inetd*, gdzie za odebranie poł�
 
     domyślnie: yes
 
+    Przy wczesnym wyborze usługi na podstawie SNI wznowienie sesji, w tym wewnętrzna pamięć podręczna sesji i bilety TLS 1.3, wymaga włączenia *sessionResume* zarówno w usłudze nadrzędnej, jak i w wybranej usłudze podrzędnej. Ustawienie *sessionResume* na *no* w usłudze nadrzędnej wyłącza wznawianie sesji dla całego gniazda nasłuchującego.
+
 -   **sessiond** = HOST:PORT
 
     adres sessiond - serwera cache sesji TLS
+
+    Usługi korzystające z opcji *redirect* nie zapisują ani nie odczytują sesji za pośrednictwem *sessiond*, nawet po pomyślnym uwierzytelnieniu. Zewnętrzna pamięć podręczna nie zachowuje wyniku uwierzytelnienia wymaganego przez *redirect*. Operacje zewnętrznej pamięci podręcznej wymagają włączenia wznawiania sesji; przy wczesnym wyborze SNI opisano to w opcji *sessionResume*. Jeżeli wybór usługi na podstawie SNI następuje po wyszukaniu sesji, ustawienie *redirect* lub wyłączenie wznawiania sesji w dowolnej usłudze podrzędnej wyłącza wyszukiwanie sesji w *sessiond* dla usługi nadrzędnej i wszystkich jej usług podrzędnych. Ograniczenia dotyczące *redirect* i *sessiond* nie wpływają na wewnętrzną pamięć podręczną sesji; wznawianie z jej użyciem jest kontrolowane przez opcję *sessionResume*.
 
 -   **sni** = NAZWA_USŁUGI:WZORZEC_NAZWY_SERWERA (tryb serwera)
 
@@ -906,6 +920,12 @@ Jeżeli **stunnel** ma zostać użyty w trybie *inetd*, gdzie za odebranie poł�
     Zarówno usługa nadrzędna jak i podrzędna nie może być skonfigurowana w trybie klienckim.
 
     Opcja *connect* usługi podrzędnej jest ignorowana w połączeniu z opcją *protocol*, gdyż połączenie do zdalnego serwera jest w tym wypadku nawiązywane przed negocjacją TLS.
+
+    Na serwerach TCP z usługami wirtualnymi SNI i biblioteką OpenSSL obsługującą TLS 1.3 (od wersji 1.1.1) wybór usługi na podstawie żądanej nazwy następuje przed wyszukaniem klucza PSK i wznowieniem sesji. Tożsamości PSK należy skonfigurować w usłudze, która ma je akceptować. Sesję można wznowić tylko dla tej samej usługi nadrzędnej, wybranej usługi i żądanej nazwy. Brak nazwy jest traktowany inaczej niż podanie nazwy. Zmiana kontekstu wymaga nowej negocjacji. Wewnętrzna pamięć podręczna usługi nadrzędnej przechowuje identyfikatory sesji wszystkich jej usług podrzędnych. Węzły współdzielące klucze biletów sesji lub zewnętrzną pamięć podręczną powinny mieć spójne nazwy usług i reguły uwierzytelniania. Po zaostrzeniu reguł bez zmiany nazwy usługi należy unieważnić współdzielone sesje.
+
+    Gdy nazwa SNI pasuje do usługi podrzędnej na takim serwerze TCP, TLS 1.3 używa listy *ciphersuites* tej usługi, a nie usługi nadrzędnej. Przy wyborze wersji protokołu i obsłudze biletów obowiązuje również *securityLevel* usługi podrzędnej. Aby zachować wspólne ograniczenie, należy ustawić odpowiednią opcję przed pierwszą sekcją usługi jako wartość domyślną lub jawnie ustawić ją w usłudze nadrzędnej i każdej usłudze podrzędnej.
+
+    Na tych serwerach TCP należy ustawić opcje *ticketKeySecret* i *ticketMacSecret* w usłudze nadrzędnej, aby włączyć obsługę własnych kluczy biletów. Ustawienie ich wyłącznie w usłudze podrzędnej nie włącza własnych kluczy biletów. Usługa podrzędna może określić własną parę kluczy; w przeciwnym razie używa pary z usługi nadrzędnej.
 
     Uwierzytelnienie przy pomocy biblioteki libwrap jest realizowane dwukrotnie: najpierw dla usługi nadrzędnej po odebraniu połączenia TCP, a następnie dla usługi podrzędnej podczas negocjacji TLS.
 

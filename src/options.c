@@ -45,7 +45,10 @@
 #else /* OPENSSL_VERSION_NUMBER>=0x30500000L */
 #define DEFAULT_CURVES "X25519:P-256:X448:P-521:P-384"
 #endif /* OPENSSL_VERSION_NUMBER>=0x30500000L */
-#define DEFAULT_CURVES_FIPS "P-256:P-521:P-384"
+/* OpenSSL 3.5 can send both key shares in the first ClientHello.
+ * The FIPS provider may be older and lack X25519MLKEM768. */
+#define DEFAULT_CURVES_FIPS (OpenSSL_version_num()>=0x30500000UL ? \
+    "?*X25519MLKEM768:*P-256:P-521:P-384" : "P-256:P-521:P-384")
 #else /* OpenSSL version < 1.1.1 */
 #define DEFAULT_CURVES "prime256v1"
 #define DEFAULT_CURVES_FIPS DEFAULT_CURVES
@@ -112,6 +115,7 @@ NOEXPORT const char *parse_service_option(CMD cmd,
 
 #ifndef OPENSSL_NO_TLSEXT
 NOEXPORT const char *sni_init(SERVICE_OPTIONS *section);
+NOEXPORT int sni_ip_literal(const char *name);
 #endif /* !defined(OPENSSL_NO_TLSEXT) */
 
 #if OPENSSL_VERSION_NUMBER>=0x10100000L
@@ -1477,6 +1481,7 @@ NOEXPORT const char *parse_global_option(CMD cmd, GLOBAL_OPTIONS *options, char 
             break;
         {
             char *tmp_str;
+
             options->random_bytes=(long)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal number of bytes to read from random seed files";
@@ -1767,6 +1772,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
     case CMD_INITIALIZE:
         if(section->local_addr.names) {
             unsigned i;
+
             if(!addrlist_resolve(&section->local_addr))
                 return "Cannot resolve accept target";
             section->local_fd=str_alloc_detached(section->local_addr.num*sizeof(SOCKET));
@@ -1964,7 +1970,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         break;
     }
 
-#if OPENSSL_VERSION_NUMBER>=0x10002000L && !defined(LIBRESSL_VERSION_NUMBER)
+#if OPENSSL_VERSION_NUMBER>=0x10002000L
 
     /* checkEmail */
     switch(cmd) {
@@ -2538,6 +2544,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         {
             char *tmp_str;
             int tmp_int=(int)str_to_long(arg, &tmp_str);
+
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal engine number";
             section->engine=engine_get_by_num(tmp_int-1);
@@ -3533,6 +3540,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             section->retry=-1; /* disabled */
         } else {
             char *tmp_str;
+
             section->retry=(long)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str || section->retry < 0)
                 return "Illegal retry delay";
@@ -3565,6 +3573,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         {
             char *tmp_str;
             int tmp_int =(int)str_to_long(arg, &tmp_str);
+
             if(tmp_str==arg || *tmp_str || tmp_int<0 || tmp_int>5) /* not a correct number */
                 return "Illegal security level";
             section->security_level = tmp_int;
@@ -3630,6 +3639,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         }
         {
             char *tmp_str;
+
             section->gid=(gid_t)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal GID";
@@ -3666,6 +3676,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         }
         {
             char *tmp_str;
+
             section->uid=(uid_t)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal UID";
@@ -3696,6 +3707,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->session_size=str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal session cache size";
@@ -3726,6 +3738,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->session_timeout=str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal session cache timeout";
@@ -3799,6 +3812,10 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             return "Failed to resolve sessiond server address";
         return NULL; /* OK */
     case CMD_INITIALIZE:
+        /* sessiond cannot serialize the authentication flag used by redirect. */
+        if(section->redirect_addr.names)
+            section->option.sessiond=0;
+        section->option.sessiond_lookup=section->option.sessiond;
         break;
     case CMD_PRINT_DEFAULTS:
         break;
@@ -4139,6 +4156,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->timeout_busy=(int)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal busy timeout";
@@ -4169,6 +4187,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->timeout_close=(int)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal close timeout";
@@ -4200,6 +4219,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->timeout_connect=(int)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal connect timeout";
@@ -4230,6 +4250,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->timeout_idle=(int)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal idle timeout";
@@ -4261,6 +4282,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
             break;
         {
             char *tmp_str;
+
             section->timeout_ocsp=(int)str_to_long(arg, &tmp_str);
             if(tmp_str==arg || *tmp_str) /* not a number */
                 return "Illegal OCSP connect timeout";
@@ -4338,6 +4360,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         {
             char *tmp_str;
             int tmp_int=(int)str_to_long(arg, &tmp_str);
+
             if(tmp_str==arg || *tmp_str || tmp_int<0 || tmp_int>4)
                 return "Bad verify level";
             section->option.request_cert=1;
@@ -4501,7 +4524,7 @@ NOEXPORT const char *parse_service_option(CMD cmd, SERVICE_OPTIONS **section_ptr
         return option_not_found;
     case CMD_INITIALIZE:
 #ifndef USE_DTLS
-        if(section->sock_type==SOCK_DGRAM)
+        if(socket_type_is_datagram(section->sock_type))
             return "DTLS is not supported by this OpenSSL build";
 #endif /* !defined(USE_DTLS) */
         if(section!=&new_service_options) { /* daemon mode checks */
@@ -4575,6 +4598,15 @@ NOEXPORT const char *sni_init(SERVICE_OPTIONS *section) {
         tmpsrv->servername_list_tail->servername=str_dup_detached(tmp_str);
         tmpsrv->servername_list_tail->opt=section;
         tmpsrv->servername_list_tail->next=NULL;
+
+        /* With late SNI the primary cannot tell which service will handle
+         * a session or its resumption policy until after the external lookup. */
+        if(section->redirect_addr.names || !section->option.session_resume) {
+#ifdef USE_EARLY_SNI
+            if(socket_type_is_datagram(tmpsrv->sock_type))
+#endif
+                tmpsrv->option.sessiond_lookup=0;
+        }
         /* always negotiate a new session on renegotiation, as the TLS
          * context settings (including access control) may be different */
         section->ssl_options_set|=
@@ -4599,9 +4631,26 @@ NOEXPORT const char *sni_init(SERVICE_OPTIONS *section) {
                 str_free(section->sni);
                 section->sni=str_dup_detached("localhost");
             }
+            /* RFC 6066 does not permit IP literals in SNI, and LibreSSL
+             * rejects them instead of ignoring them */
+            if(sni_ip_literal(section->sni)) {
+                s_log(LOG_INFO,
+                    "Not setting SNI for an IP address: %s", section->sni);
+                str_free(section->sni);
+            }
         }
     }
     return NULL;
+}
+
+/* whether the name is an IP literal, which RFC 6066 forbids in SNI */
+NOEXPORT int sni_ip_literal(const char *name) {
+    if(strchr(name, ':')) /* IPv6 literal (the port has been stripped) */
+        return 1;
+    /* MISRA 7.2 deviation: the INADDR_NONE header macro is an unsigned
+     * sentinel defined without a suffix. */
+    /* cppcheck-suppress misra-c2012-7.2 */
+    return inet_addr(name)!=INADDR_NONE;
 }
 
 #endif /* !defined(OPENSSL_NO_TLSEXT) */
@@ -5089,6 +5138,7 @@ NOEXPORT SOCK_OPT *socket_options_init(void) {
 #endif
 
     SOCK_OPT *opt=str_alloc_detached(sizeof sock_opts_def);
+
     (void)memcpy(opt, sock_opts_def, sizeof sock_opts_def);
 
 #ifdef USE_WIN32
@@ -5149,6 +5199,7 @@ NOEXPORT SOCK_OPT *socket_options_dup(SOCK_OPT *src) {
     ptr=dst;
     for(; src->opt_str; ++src) {
         int type;
+
         for(type=0; type<3; ++type) {
             if(src->opt_val_tcp[type]) {
                 ptr->opt_val_tcp[type]=str_alloc_detached(sizeof(OPT_UNION));
@@ -5168,12 +5219,14 @@ NOEXPORT SOCK_OPT *socket_options_dup(SOCK_OPT *src) {
 
 NOEXPORT void socket_options_free(SOCK_OPT *opt) {
     SOCK_OPT *ptr;
+
     if(!opt) {
         s_log(LOG_ERR, "INTERNAL ERROR: Socket options not initialized");
         return;
     }
     for(ptr=opt; ptr->opt_str; ++ptr) {
         int type;
+
         for(type=0; type<3; ++type) {
             str_free(ptr->opt_val_tcp[type]);
             str_free(ptr->opt_val_udp[type]);
@@ -5631,6 +5684,7 @@ NOEXPORT INCLUDE_RESULT include_config_next(INCLUDE_STACK_ENTRY *stack,
 #endif
             entry->include_directory,
             entry->namelist[entry->include_idx]->d_name);
+
         ++entry->include_idx;
 
         /* MISRA 10.4 deviation: system S_ISREG uses signed mode masks. */

@@ -671,6 +671,8 @@ Note that if you wish to run **stunnel** in *inetd* mode (where it is provided a
 
         <https://www.capwin.org/> application support
 
+        Server-side authentication with an empty password is rejected instead of being sent to the LDAP server as an RFC 4513 *unauthenticated bind*, which some servers answer with success, establishing an anonymous authorization state (RFC 4513 6.3.1).
+
     -   *capwinctrl*
 
         <https://www.capwin.org/> application support
@@ -681,7 +683,13 @@ Note that if you wish to run **stunnel** in *inetd* mode (where it is provided a
 
         Based on RFC 2817 - *Upgrading to TLS Within HTTP/1.1*, section 5.2 - *Requesting a Tunnel with CONNECT*
 
-        This protocol is only supported in client mode.
+        In client mode, the CONNECT request target is specified with the *protocolHost* option.
+
+        In server mode, **stunnel** acts as an HTTP CONNECT proxy: the target (HOST:PORT) named in the client's CONNECT request is resolved and used as the remote endpoint of the connection, and the *connect* option of the service is ignored.
+
+        Without client authentication this is an open proxy. Expose it only on trusted networks, preferably with TLS client certificate verification. **stunnel** resolves the target and answers the CONNECT request before the TLS handshake. A "200 OK" means that the target passed the address filter, not that a connection was made. The outbound connection is made after the handshake.
+
+        **stunnel** answers "403 Forbidden" for loopback and unspecified addresses (including their alternate encodings), interface-scoped IPv6 destinations, and Unix socket paths. This is not a network access policy: private and IPv4 link-local addresses are not blocked as ranges, and the host's own non-loopback addresses may also pass the filter.
 
     -   *imap*
 
@@ -891,6 +899,8 @@ Note that if you wish to run **stunnel** in *inetd* mode (where it is provided a
 
     *sessionCacheSize* specifies the maximum number of the internal session cache entries.
 
+    With early SNI routing, the primary service and all its virtual services share the primary service's *sessionCacheSize* limit. Setting *sessionCacheSize* in a secondary service does not impose a separate limit.
+
     The value of 0 can be used for unlimited size. It is not recommended for production use due to the risk of a memory exhaustion DoS attack.
 
 -   **sessionCacheTimeout** = TIMEOUT
@@ -905,9 +915,13 @@ Note that if you wish to run **stunnel** in *inetd* mode (where it is provided a
 
     default: yes
 
+    With early SNI routing, session resumption, including the internal session cache and TLS 1.3 tickets, requires *sessionResume* to be enabled on both the primary service and the selected virtual service. Setting *sessionResume* to *no* on the primary service disables session resumption for the entire listener.
+
 -   **sessiond** = HOST:PORT
 
     address of sessiond TLS cache server
+
+    Services using *redirect* neither store nor retrieve sessions via *sessiond*, even after successful authentication. The external cache does not preserve the authentication status needed by *redirect*. External cache operations require session resumption to be enabled; see *sessionResume* for early SNI routing. If SNI routing occurs after session lookup, configuring *redirect* or disabling session resumption on any secondary service disables *sessiond* lookups for the entire listener. The *redirect* and *sessiond* restrictions do not affect the internal session cache; internal resumption is controlled by *sessionResume*.
 
 -   **sni** = SERVICE_NAME:SERVER_NAME_PATTERN (server mode)
 
@@ -918,6 +932,12 @@ Note that if you wish to run **stunnel** in *inetd* mode (where it is provided a
     This service, as well as the primary service, may not be configured in client mode.
 
     The *connect* option of the secondary service is ignored when the *protocol* option is specified, as *protocol* connects to the remote host before TLS handshake.
+
+    On TCP listeners with SNI virtual services and TLS 1.3-capable OpenSSL (1.1.1 or later), the requested name selects the service before PSK lookup and session resumption. Configure server PSK identities in the service that accepts them. Sessions are reusable only for the same primary service, selected service, and requested name; an absent name is distinct from a supplied name. A different context requires a new handshake. The primary service's internal cache holds session IDs for all its virtual services. When sharing ticket keys or an external cache, keep service names and authentication policies consistent across nodes. Invalidate shared sessions when tightening a policy without renaming the service.
+
+    When the SNI name matches a secondary service on these TCP servers, TLS 1.3 uses that service's *ciphersuites* list, not the primary's. The secondary's *securityLevel* also applies during protocol version selection and ticket processing. To enforce a listener-wide restriction, set the relevant option before the first service section as a default, or set it explicitly in the primary and each secondary service.
+
+    On those TCP servers, configure both *ticketKeySecret* and *ticketMacSecret* on the primary service to enable custom ticket keys. Configuring them only on a secondary service does not enable custom ticket keys. A secondary service can override both keys; otherwise it uses the primary service's pair.
 
     Libwrap checks (Unix only) are performed twice: with the primary service name after TCP connection is accepted, and with the secondary service name during the TLS handshake.
 

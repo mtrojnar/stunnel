@@ -71,11 +71,7 @@ NOEXPORT void syslog_open(void) {
         /* openlog(3) requires a persistent copy of the "ident" parameter */
         servname_old=servname;
         servname=str_dup(service_options.servname);
-#ifdef __ultrix__
-        openlog(servname, 0);
-#else
         openlog(servname, LOG_CONS|LOG_NDELAY, global_options.log_facility);
-#endif /* __ultrix__ */
         str_free(servname_old);
     }
     syslog_opened=1;
@@ -98,6 +94,7 @@ NOEXPORT int outfile_open(void) {
 #if defined(USE_WIN32) && !defined(_WIN32_WCE)
         if(!outfile) {
             char appdata[MAX_PATH], *path;
+
             if(SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA|CSIDL_FLAG_CREATE,
                     NULL, 0, appdata)==S_OK) {
                 path=str_printf("%s\\%s", appdata, global_options.output_file);

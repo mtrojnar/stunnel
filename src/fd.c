@@ -85,7 +85,7 @@ void get_limits(void) { /* set max_fds and max_clients */
     max_fds=0; /* unlimited */
 #endif /* HAVE_SYSCONF || HAVE_GETRLIMIT */
 
-#if !defined(USE_WIN32) && !defined(USE_POLL) && !defined(__INNOTEK_LIBC__)
+#if !defined(USE_WIN32) && !defined(USE_POLL)
     /* apply FD_SETSIZE if select() is used on Unix */
     if(!max_fds || max_fds>FD_SETSIZE)
         max_fds=FD_SETSIZE; /* start with select() limit */
@@ -236,7 +236,7 @@ NOEXPORT SOCKET setup_fd(SOCKET fd, int nonblock, const char *msg) {
 }
 
 void set_nonblock(SOCKET fd, unsigned long nonblock) {
-#if defined F_GETFL && defined F_SETFL && defined O_NONBLOCK && !defined __INNOTEK_LIBC__
+#if defined F_GETFL && defined F_SETFL && defined O_NONBLOCK
     int err, flags;
 
     do {

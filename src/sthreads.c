@@ -35,11 +35,6 @@
  *   forward this exception.
  */
 
-#ifdef USE_OS2
-#define INCL_DOSPROCESS
-#include <os2.h>
-#endif
-
 #include "prototypes.h"
 
 /**************************************** prototypes */
@@ -292,7 +287,7 @@ NOEXPORT void s_lock_destroy_debug(struct CRYPTO_dynlock_value *lock,
 
 NOEXPORT CRYPTO_RWLOCK *stunnel_locks[STUNNEL_LOCKS];
 
-int s_atomic_add_debug(int *val, int amount, int type,
+int s_atomic_add_debug(int *val, int amount, LOCK_TYPE type,
         const char *file, int line) {
 #if !defined(USE_OS_THREADS)
     (void)type; /* squash the unused parameter warning */
@@ -334,7 +329,7 @@ int s_atomic_add_debug(int *val, int amount, int type,
 }
 
 /* locking may be invoked before sthreads_init() initializes the locks */
-CRYPTO_RWLOCK *s_read_lock_debug(int type, const char *file, int line) {
+CRYPTO_RWLOCK *s_read_lock_debug(LOCK_TYPE type, const char *file, int line) {
     CRYPTO_RWLOCK *lock=stunnel_locks[type];
 
 #if OPENSSL_VERSION_NUMBER<0x10100004L || defined(LIBRESSL_VERSION_NUMBER)
@@ -359,7 +354,7 @@ CRYPTO_RWLOCK *s_read_lock_debug(int type, const char *file, int line) {
     return lock;
 }
 
-CRYPTO_RWLOCK *s_write_lock_debug(int type, const char *file, int line) {
+CRYPTO_RWLOCK *s_write_lock_debug(LOCK_TYPE type, const char *file, int line) {
     CRYPTO_RWLOCK *lock=stunnel_locks[type];
 
 #if OPENSSL_VERSION_NUMBER<0x10100004L || defined(LIBRESSL_VERSION_NUMBER)
@@ -801,38 +796,6 @@ int create_client(SOCKET ls, CLI *arg) {
 
 #endif /* USE_WIN32 */
 
-#ifdef USE_OS2
-
-int sthreads_init(void) {
-    return 0;
-}
-
-unsigned long stunnel_process_id(void) {
-    PTIB ptib=NULL;
-    DosGetInfoBlocks(&ptib, NULL);
-    return (unsigned long)ptib->tib_ordinal;
-}
-
-unsigned long stunnel_thread_id(void) {
-    PPIB ppib=NULL;
-    DosGetInfoBlocks(NULL, &ppib);
-    return (unsigned long)ppib->pib_ulpid;
-}
-
-int create_client(SOCKET ls, CLI *arg) {
-    (void)ls; /* this parameter is only used with USE_FORK */
-    s_log(LOG_DEBUG, "Creating a new thread");
-    if((long)_beginthread(client_thread, NULL, arg->opt->stack_size, arg)==-1L) {
-        ioerror("_beginthread");
-        free_client(arg);
-        return -1;
-    }
-    s_log(LOG_DEBUG, "New thread created");
-    return 0;
-}
-
-#endif /* USE_OS2 */
-
 #ifdef _WIN32_WCE
 
 uintptr_t _beginthreadex(void *security, unsigned stack_size,
@@ -904,6 +867,7 @@ void stack_info(size_t stack_size, int init) { /* 1-initialize, 0-display */
 
 #ifdef USE_WIN32
     SYSTEM_INFO si;
+
     GetSystemInfo(&si);
     stack_size&=~((size_t)si.dwPageSize-1);
 #elif defined(_SC_PAGESIZE)

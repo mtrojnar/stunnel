@@ -2,13 +2,10 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="pl-PL" xml:lang="pl-PL">
 <head>
   <meta charset="utf-8" />
-  <meta name="generator" content="pandoc 3.10.1" />
+  <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
   <title>stunnel TLS Proxy</title>
   <style>
-    /* Default styles provided by pandoc.
-    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
-    */
     html {
       color: #1a1a1a;
       background-color: #fdfdfd;
@@ -41,6 +38,7 @@
       body {
         background-color: transparent;
         color: black;
+        font-size: 12pt;
       }
       p, h2, h3 {
         orphans: 3;
@@ -90,7 +88,6 @@
       color: #606060;
     }
     code {
-      white-space: pre-wrap;
       font-family: Menlo, Monaco, Consolas, 'Lucida Console', monospace;
       font-size: 85%;
       margin: 0;
@@ -154,13 +151,10 @@
     #TOC a:not(:hover) {
       text-decoration: none;
     }
+    code{white-space: pre-wrap;}
     span.smallcaps{font-variant: small-caps;}
-    div.columns{display: flex; gap: 1.5em;}
-    div.column{flex: auto;}
-    @media screen {
-    div.columns{gap: min(4vw, 1.5em);}
-    div.column{overflow-x: auto;}
-    }
+    div.columns{display: flex; gap: min(4vw, 1.5em);}
+    div.column{flex: auto; overflow-x: auto;}
     div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
     /* The extra [class] is a hack that increases specificity enough to
        override a similar rule in reveal.js */
@@ -794,7 +788,11 @@ Samba. Wsparcie dla tego rozszerzenia zostało zarzucone w wersji 3.0.0
 serwera Samba.</p></li>
 <li><p><em>capwin</em></p>
 <p>Wsparcie dla aplikacji <a href="https://www.capwin.org/"
-class="uri">https://www.capwin.org/</a></p></li>
+class="uri">https://www.capwin.org/</a></p>
+<p>Uwierzytelnienie po stronie serwera z pustym hasłem jest odrzucane,
+zamiast być wysyłane do serwera LDAP jako <em>unauthenticated bind</em>
+RFC 4513, na który niektóre serwery odpowiadają sukcesem, ustanawiając
+anonimowy stan autoryzacji (RFC 4513 6.3.1).</p></li>
 <li><p><em>capwinctrl</em></p>
 <p>Wsparcie dla aplikacji <a href="https://www.capwin.org/"
 class="uri">https://www.capwin.org/</a></p>
@@ -802,7 +800,24 @@ class="uri">https://www.capwin.org/</a></p>
 <li><p><em>connect</em></p>
 <p>Negocjacja RFC 2817 - <em>Upgrading to TLS Within HTTP/1.1</em>,
 rozdział 5.2 - <em>Requesting a Tunnel with CONNECT</em></p>
-<p>Ten protokół jest wspierany wyłącznie w trybie klienckim.</p></li>
+<p>W trybie klienckim cel żądania CONNECT określa opcja
+<em>protocolHost</em>.</p>
+<p>W trybie serwera <strong>stunnel</strong> działa jako proxy HTTP
+CONNECT: cel (HOST:PORT) podany w żądaniu CONNECT klienta jest
+rozwiązywany i używany jako zdalny punkt końcowy połączenia, a opcja
+<em>connect</em> usługi jest ignorowana.</p>
+<p>Bez uwierzytelniania klientów jest to otwarte proxy. Należy je
+udostępniać wyłącznie w zaufanych sieciach, najlepiej z weryfikacją
+certyfikatu klienta TLS. <strong>stunnel</strong> ustala adres docelowy
+i odpowiada na żądanie CONNECT przed negocjacją TLS. Odpowiedź “200 OK”
+oznacza, że filtr zaakceptował adres, a nie że nawiązano połączenie.
+Połączenie z serwerem docelowym następuje dopiero po negocjacji TLS.</p>
+<p><strong>stunnel</strong> odpowiada “403 Forbidden” dla adresów pętli
+zwrotnej i adresów nieokreślonych (również w alternatywnych zapisach),
+adresów IPv6 ze wskazanym interfejsem oraz ścieżek gniazd uniksowych.
+Filtr ten nie zastępuje reguł dostępu do sieci: nie blokuje całych
+zakresów adresów prywatnych ani adresów IPv4 o zasięgu łącza. Może także
+dopuścić adres samego hosta inny niż adres pętli zwrotnej.</p></li>
 <li><p><em>imap</em></p>
 <p>Negocjacja RFC 2595 - <em>Using TLS with IMAP, POP3 and
 ACAP</em></p></li>
@@ -991,6 +1006,10 @@ opcji "accept".</p></li>
 <p>rozmiar pamięci podręcznej sesji TLS</p>
 <p>Parametr określa maksymalną liczbę pozycji wewnętrznej pamięci
 podręcznej sesji.</p>
+<p>Przy wczesnym wyborze usługi na podstawie SNI limit
+<em>sessionCacheSize</em> usługi nadrzędnej jest wspólny dla niej i
+wszystkich jej usług podrzędnych. Ustawienie <em>sessionCacheSize</em> w
+usłudze podrzędnej nie wprowadza osobnego limitu.</p>
 <p>Wartość 0 oznacza brak ograniczenia rozmiaru. Nie jest to zalecane
 dla systemów produkcyjnych z uwagi na ryzyko ataku DoS przez wyczerpanie
 pamięci RAM.</p></li>
@@ -1000,9 +1019,28 @@ pamięci RAM.</p></li>
 usunięta z pamięci podręcznej.</p></li>
 <li><p><strong>sessionResume</strong> = yes | no</p>
 <p>zezwalaj lub nie zezwalaj na wznawianie sesji</p>
-<p>domyślnie: yes</p></li>
+<p>domyślnie: yes</p>
+<p>Przy wczesnym wyborze usługi na podstawie SNI wznowienie sesji, w tym
+wewnętrzna pamięć podręczna sesji i bilety TLS 1.3, wymaga włączenia
+<em>sessionResume</em> zarówno w usłudze nadrzędnej, jak i w wybranej
+usłudze podrzędnej. Ustawienie <em>sessionResume</em> na <em>no</em> w
+usłudze nadrzędnej wyłącza wznawianie sesji dla całego gniazda
+nasłuchującego.</p></li>
 <li><p><strong>sessiond</strong> = HOST:PORT</p>
-<p>adres sessiond - serwera cache sesji TLS</p></li>
+<p>adres sessiond - serwera cache sesji TLS</p>
+<p>Usługi korzystające z opcji <em>redirect</em> nie zapisują ani nie
+odczytują sesji za pośrednictwem <em>sessiond</em>, nawet po pomyślnym
+uwierzytelnieniu. Zewnętrzna pamięć podręczna nie zachowuje wyniku
+uwierzytelnienia wymaganego przez <em>redirect</em>. Operacje
+zewnętrznej pamięci podręcznej wymagają włączenia wznawiania sesji; przy
+wczesnym wyborze SNI opisano to w opcji <em>sessionResume</em>. Jeżeli
+wybór usługi na podstawie SNI następuje po wyszukaniu sesji, ustawienie
+<em>redirect</em> lub wyłączenie wznawiania sesji w dowolnej usłudze
+podrzędnej wyłącza wyszukiwanie sesji w <em>sessiond</em> dla usługi
+nadrzędnej i wszystkich jej usług podrzędnych. Ograniczenia dotyczące
+<em>redirect</em> i <em>sessiond</em> nie wpływają na wewnętrzną pamięć
+podręczną sesji; wznawianie z jej użyciem jest kontrolowane przez opcję
+<em>sessionResume</em>.</p></li>
 <li><p><strong>sni</strong> = NAZWA_USŁUGI:WZORZEC_NAZWY_SERWERA (tryb
 serwera)</p>
 <p>Użyj usługi jako podrzędnej (virtualnego serwera) dla rozszerzenia
@@ -1019,6 +1057,31 @@ w trybie klienckim.</p>
 <p>Opcja <em>connect</em> usługi podrzędnej jest ignorowana w połączeniu
 z opcją <em>protocol</em>, gdyż połączenie do zdalnego serwera jest w
 tym wypadku nawiązywane przed negocjacją TLS.</p>
+<p>Na serwerach TCP z usługami wirtualnymi SNI i biblioteką OpenSSL
+obsługującą TLS 1.3 (od wersji 1.1.1) wybór usługi na podstawie żądanej
+nazwy następuje przed wyszukaniem klucza PSK i wznowieniem sesji.
+Tożsamości PSK należy skonfigurować w usłudze, która ma je akceptować.
+Sesję można wznowić tylko dla tej samej usługi nadrzędnej, wybranej
+usługi i żądanej nazwy. Brak nazwy jest traktowany inaczej niż podanie
+nazwy. Zmiana kontekstu wymaga nowej negocjacji. Wewnętrzna pamięć
+podręczna usługi nadrzędnej przechowuje identyfikatory sesji wszystkich
+jej usług podrzędnych. Węzły współdzielące klucze biletów sesji lub
+zewnętrzną pamięć podręczną powinny mieć spójne nazwy usług i reguły
+uwierzytelniania. Po zaostrzeniu reguł bez zmiany nazwy usługi należy
+unieważnić współdzielone sesje.</p>
+<p>Gdy nazwa SNI pasuje do usługi podrzędnej na takim serwerze TCP, TLS
+1.3 używa listy <em>ciphersuites</em> tej usługi, a nie usługi
+nadrzędnej. Przy wyborze wersji protokołu i obsłudze biletów obowiązuje
+również <em>securityLevel</em> usługi podrzędnej. Aby zachować wspólne
+ograniczenie, należy ustawić odpowiednią opcję przed pierwszą sekcją
+usługi jako wartość domyślną lub jawnie ustawić ją w usłudze nadrzędnej
+i każdej usłudze podrzędnej.</p>
+<p>Na tych serwerach TCP należy ustawić opcje <em>ticketKeySecret</em> i
+<em>ticketMacSecret</em> w usłudze nadrzędnej, aby włączyć obsługę
+własnych kluczy biletów. Ustawienie ich wyłącznie w usłudze podrzędnej
+nie włącza własnych kluczy biletów. Usługa podrzędna może określić
+własną parę kluczy; w przeciwnym razie używa pary z usługi
+nadrzędnej.</p>
 <p>Uwierzytelnienie przy pomocy biblioteki libwrap jest realizowane
 dwukrotnie: najpierw dla usługi nadrzędnej po odebraniu połączenia TCP,
 a następnie dla usługi podrzędnej podczas negocjacji TLS.</p>

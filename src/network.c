@@ -582,13 +582,13 @@ NOEXPORT void check_terminate(s_poll_set *fds) {
 #ifdef USE_PTHREAD
         pthread_exit(NULL);
 #endif /* USE_PTHREAD */
-#if defined(USE_WIN32) || defined(USE_OS2)
+#if defined(USE_WIN32)
 #if defined(_WIN32_WCE)
         /* FIXME */
 #else /* !_WIN32_WCE */
         _endthreadex(0);
 #endif /* _WIN32_WCE */
-#endif /* USE_WIN32 || USE_OS2 */
+#endif /* USE_WIN32 */
 #ifdef USE_UCONTEXT
         /* currently unused */
         s_poll_wait(NULL, 0, 0); /* wait on poll() */

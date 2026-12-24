@@ -43,12 +43,6 @@
 #include <arpa/inet.h>  /* for inet_addr() */
 #include <errno.h>      /* for errno */
 #include <stdlib.h>     /* for getenv() */
-#ifdef __BEOS__
-#include <be/bone/arpa/inet.h> /* for AF_INET */
-#include <be/bone/sys/socket.h> /* for AF_INET */
-#else
-#include <sys/socket.h> /* for AF_INET */
-#endif
 #undef getpeername
 
 int getpeername(int s, struct sockaddr_in *peer_addr, int *len);

@@ -77,8 +77,9 @@ NOEXPORT int prng_init(GLOBAL_OPTIONS *global);
 NOEXPORT int add_rand_file(GLOBAL_OPTIONS *global, const char *filename);
 NOEXPORT void update_rand_file(const char *filename);
 
-int index_ssl_cli, index_ssl_ctx_opt;
+int index_ssl_cli;
 int index_session_authenticated, index_session_connect_address;
+int index_session_sessiond;
 #if OPENSSL_VERSION_NUMBER<0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
 int unsafe_openssl;
 #endif /* OpenSSL version < 1.1.0 */
@@ -228,15 +229,14 @@ void crypto_cleanup(void) {
 int ssl_init(void) {
     index_ssl_cli=SSL_get_ex_new_index(0, NULL,
         NULL, NULL, NULL);
-    index_ssl_ctx_opt=SSL_CTX_get_ex_new_index(0, NULL,
-        NULL, NULL, NULL);
     index_session_authenticated=SSL_SESSION_get_ex_new_index(0, NULL,
         cb_new_auth, NULL, NULL);
     index_session_connect_address=SSL_SESSION_get_ex_new_index(0, NULL,
         NULL, cb_dup_addr, cb_free_addr);
-    if(index_ssl_cli<0 || index_ssl_ctx_opt<0 ||
-            index_session_authenticated<0 ||
-            index_session_connect_address<0) {
+    index_session_sessiond=SSL_SESSION_get_ex_new_index(0, NULL,
+        NULL, cb_dup_addr, cb_free_addr);
+    if(index_ssl_cli<0 || index_session_authenticated<0 ||
+            index_session_connect_address<0 || index_session_sessiond<0) {
         s_log(LOG_ERR, "Application specific data initialization failed");
         return 1;
     }
@@ -287,6 +287,8 @@ NOEXPORT int cb_dup_addr(CRYPTO_EX_DATA *to, CRYPTO_EX_DATA *from,
     (void)argl; /* squash the unused parameter warning */
     (void)argp; /* squash the unused parameter warning */
     src=*(void **)from_d;
+    if(!src) /* no address was cached in the source session */
+        return 1;
     len=sockaddr_len(src);
     dst=str_alloc_detached((size_t)len);
     (void)memcpy(dst, src, (size_t)len);
@@ -536,7 +538,7 @@ NOEXPORT int prng_init(GLOBAL_OPTIONS *global) {
 
 #ifdef USE_WIN32
 
-#if OPENSSL_VERSION_NUMBER<0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
+#if OPENSSL_VERSION_NUMBER<0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
     RAND_screen();
     if(RAND_status()) {
         s_log(LOG_DEBUG, "Seeded PRNG with RAND_screen");

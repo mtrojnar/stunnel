@@ -3,6 +3,7 @@
 import logging
 import os
 import pathlib
+import socket
 from plugin_collection import Plugin, ERR_CONN_RESET
 from maketest import (
     Config,
@@ -181,6 +182,7 @@ class ResumeNoRedirectCorrectCert(StunnelTest):
     def __init__(self, cfg: Config, logger: logging.Logger):
         super().__init__(cfg, logger)
         self.params.description = '183. Session resumption and no redirect (valid certificate)'
+        self.client_options = ''
         self.events.count = 2
         self.events.success = [
             "TLS accepted: previous session reused"
@@ -214,7 +216,7 @@ class ResumeNoRedirectCorrectCert(StunnelTest):
     client = yes
     accept = 127.0.0.1:0
     connect = 127.0.0.1:{ports[1]}
-    ;correct certificate
+    {self.client_options}
     cert = {cfg.certdir}/client_cert.pem
     """
         cfgfile = cfg.tempd / "stunnel_client.conf"
@@ -244,6 +246,47 @@ class ResumeNoRedirectCorrectCert(StunnelTest):
         return cfgfile
 
 
+class RedirectSessiond(ResumeNoRedirectCorrectCert):
+    """Use a valid certificate on a redirect-enabled SNI secondary."""
+
+    def __init__(self, cfg: Config, logger: logging.Logger, cache_port: int):
+        super().__init__(cfg, logger)
+        self.params.description = '184. No sessiond lookup or storage for SNI redirect'
+        self.cache_port = cache_port
+        self.client_options = 'sni = redirect.example\nsslVersion = TLSv1.2'
+        self.events.skip += ['Incorrect version of TLS protocol', 'Invalid protocol version']
+        self.events.failure += ['cache_transfer: request=(new|get)']
+        # Wait through the last handshake, including any external cache writes.
+        self.events.success = [r'Service \[virtual\] finished', 'Attempting to resume:']
+        self.events.count = self.params.conn_num + (self.params.conn_num - 1)
+
+    async def prepare_server_cfgfile(
+        self, cfg: Config, port: int, service: str
+    ) -> pathlib.Path:
+        contents = f"""
+    foreground = yes
+    debug = debug
+    syslog = no
+    sessiond = 127.0.0.1:{self.cache_port}
+    cert = {cfg.certdir}/server_cert.pem
+
+    [{service}]
+    accept = 127.0.0.1:0
+    exec = {cfg.pythondir}
+    execArgs = python3 {cfg.scriptdir}/error.py
+
+    [virtual]
+    sni = {service}:redirect.example
+    connect = 127.0.0.1:{port}
+    redirect = 127.0.0.1:0
+    verifyPeer = yes
+    CAfile = {cfg.certdir}/PeerCerts.pem
+    """
+        cfgfile = cfg.tempd / "stunnel_server.conf"
+        cfgfile.write_text(contents, encoding="UTF-8")
+        return cfgfile
+
+
 class RedirectStunnelTest(Plugin):
     """Stunnel redirect-client-server tests
        HTTP client --> stunnel client --> stunnel server --> HTTP server or "Wrong_connection!"
@@ -265,3 +308,9 @@ class RedirectStunnelTest(Plugin):
 
         stunnel = ResumeNoRedirectCorrectCert(cfg, logger)
         await stunnel.test_stunnel(cfg)
+
+        # Reserve the sessiond address locally without serving cache entries.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cache:
+            cache.bind(('127.0.0.1', 0))
+            stunnel = RedirectSessiond(cfg, logger, cache.getsockname()[1])
+            await stunnel.test_stunnel(cfg)

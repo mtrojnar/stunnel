@@ -550,6 +550,7 @@ NOEXPORT LRESULT CALLBACK window_proc(HWND main_window_handle,
     case WM_PAINT:
         {
             PAINTSTRUCT ps;
+
             BeginPaint(hwnd, &ps);
             EndPaint(hwnd, &ps);
         }
@@ -855,6 +856,7 @@ NOEXPORT void tray_update(const int num) {
         nid.hIcon=global_options.icon[current_icon];
     } else { /* NT service client: configuration file ignored */
         static ICON_IMAGE icon[ICON_NONE]={NULL, NULL, NULL};
+
         if(!icon[current_icon])
             icon[current_icon]=load_icon_default(current_icon);
         nid.hIcon=icon[current_icon];
@@ -1070,6 +1072,10 @@ void ui_config_reloaded(void) {
     if(!hwnd) /* NT service */
         return; /* not supported */
     PostMessage(hwnd, WM_VALID_CONFIG, 0, 0);
+}
+
+void ui_reload_result(const RELOAD_RESULT result) {
+    (void)result; /* squash the unused parameter warning */
 }
 
 ICON_IMAGE load_icon_default(ICON_TYPE type) {
@@ -1460,6 +1466,7 @@ NOEXPORT unsigned __stdcall control_pipe_server_thread(void *arg) {
             HANDLE pipe=CreateNamedPipe(pipe_name, PIPE_ACCESS_DUPLEX,
                 PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT,
                 PIPE_UNLIMITED_INSTANCES, MSG_SIZE, MSG_SIZE, 3000, &sa);
+
             if(pipe==INVALID_HANDLE_VALUE) {
                 message_box(TEXT("Failed to create a control pipe"), MB_ICONERROR);
                 break;

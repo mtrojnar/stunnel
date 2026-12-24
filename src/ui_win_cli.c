@@ -53,6 +53,10 @@ void ui_config_reloaded(void) {
     /* no action */
 }
 
+void ui_reload_result(const RELOAD_RESULT result) {
+    (void)result; /* squash the unused parameter warning */
+}
+
 ICON_IMAGE load_icon_default(ICON_TYPE type) {
     (void)type; /* squash the unused parameter warning */
     return NULL;

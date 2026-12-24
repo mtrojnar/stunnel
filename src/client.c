@@ -97,7 +97,7 @@ CLI *alloc_client(SERVICE_OPTIONS *opt) {
     CLI *c;
 
     c=str_alloc_detached(sizeof(CLI));
-    c->opt=opt;
+    c->primary=c->opt=opt;
     c->local_rfd.fd=c->local_wfd.fd=INVALID_SOCKET;
     c->seq=seq++;
     c->rr=c->opt->rr++;
@@ -120,7 +120,7 @@ void free_client(CLI *c) {
     str_free(c);
 }
 
-#if defined(USE_WIN32) || defined(USE_OS2)
+#if defined(USE_WIN32)
 unsigned __stdcall
 #else
 void *
@@ -183,7 +183,7 @@ void *
     s_unlock(lock);
 #endif /* !USE_FORK */
 #ifndef USE_FORK
-    service_free(c->opt);
+    service_free(c->primary);
 #endif
     free_client(c);
 #ifdef DEBUG_STACK_SIZE
@@ -194,7 +194,7 @@ void *
     /* s_log() is not allowed after tls_cleanup() */
 
     /* terminate the thread */
-#if defined(USE_WIN32) || defined(USE_OS2)
+#if defined(USE_WIN32)
 #if !defined(_WIN32_WCE)
     _endthreadex(0);
 #endif
@@ -273,6 +273,7 @@ NOEXPORT void exec_connect_once(CLI *fresh_c) {
     jmp_buf exception_buffer, *exception_backup;
     /* connect_local() needs an unmodified copy of c each time */
     CLI *c=str_alloc(sizeof(CLI));
+
     (void)memcpy(c, fresh_c, sizeof(CLI));
 
     exception_backup=c->exception_pointer;
@@ -434,6 +435,9 @@ NOEXPORT void client_run(CLI *c) {
     /* a client does not have its own local copy of
        c->connect_addr.session and c->connect_addr.fd */
     s_poll_free(c->fds);
+#ifdef USE_EARLY_SNI
+    str_free(c->sni_name);
+#endif
 }
 #ifdef __GNUC__
 #if __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)
@@ -859,6 +863,17 @@ NOEXPORT void ssl_start_finish(CLI *c) {
     sess=SSL_get1_session(c->ssl);
     if(sess) {
         X509 *peer_cert=SSL_get_peer_certificate(c->ssl);
+
+#ifdef USE_EARLY_SNI
+        if(c->sni_name && c->opt->log_level>=LOG_DEBUG) {
+            unsigned int len;
+            const unsigned char *id=SSL_SESSION_get0_id_context(sess, &len);
+            char txt[2*SSL_MAX_SID_CTX_LENGTH+1];
+
+            bin2hexstring(id, len, txt, sizeof txt);
+            s_log(LOG_DEBUG, "SNI session ID context: %s", txt);
+        }
+#endif
         if(peer_cert) {
             X509_free(peer_cert);
         } else { /* no authentication was performed */
@@ -872,15 +887,18 @@ NOEXPORT void ssl_start_finish(CLI *c) {
         if(SSL_session_reused(c->ssl)) {
             /* otherwise printed from sess_new_cb() */
             print_session_id("Session id", sess);
-        } else { /* a new session was negotiated */
-            /* SSL_SESS_CACHE_NO_INTERNAL_STORE prevented automatic caching */
-            if(!c->opt->option.client) {
-                int cache_result;
+        } else if(!c->opt->option.client && session_resume_enabled(c)) {
+            SSL_CTX *cache=c->opt->ctx;
 
-                cache_result=SSL_CTX_add_session(c->opt->ctx, sess);
-                if(!cache_result)
-                    ssl_error(c, "SSL_CTX_add_session");
-            }
+#ifdef USE_EARLY_SNI
+            /* OpenSSL looks up session IDs in the original SSL_CTX.
+             * Only early routing binds them to the selected service. */
+            if(c->sni_name)
+                cache=c->primary->ctx;
+#endif
+            /* SSL_SESS_CACHE_NO_INTERNAL_STORE prevented automatic caching */
+            if(!SSL_CTX_add_session(cache, sess))
+                ssl_error(c, "SSL_CTX_add_session");
         }
         SSL_SESSION_free(sess);
     } else if(c->opt->redirect_addr.names) {

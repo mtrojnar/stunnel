@@ -95,6 +95,7 @@ NOEXPORT void crypt_DES(DES_cblock dst, const_DES_cblock src,
 #endif
 NOEXPORT char *base64(int encode, const char *in, int len);
 
+NOEXPORT const char *capwin_server_init(SERVICE_OPTIONS *opt);
 NOEXPORT void capwin_server_middle(CLI *c);
 NOEXPORT void capwin_server_late(CLI *c);
 NOEXPORT void capwin_client_late(CLI *c);
@@ -156,7 +157,8 @@ const char *protocol_init(SERVICE_OPTIONS *opt) {
             .server={.early=connect_server_early}},
         {.name="capwin", .sock_type=SOCK_STREAM,
             .client={.late=capwin_client_late},
-            .server={.middle=capwin_server_middle, .late=capwin_server_late}},
+            .server={.init=capwin_server_init, .middle=capwin_server_middle,
+                .late=capwin_server_late}},
         {.name="capwinctrl", .sock_type=SOCK_STREAM,
             .client={.init=capwinctrl_client_init, .early=capwinctrl_client_early}},
         {.name=NULL}
@@ -711,6 +713,7 @@ NOEXPORT int validate_connect_addr(CLI *c) {
     for(i=0; i<c->connect_addr.num; ++i) {
         SOCKADDR_UNION *addr=&c->connect_addr.addr[i];
         int prohibited;
+
 #ifdef USE_IPV6
         if(addr_family_is(addr, AF_INET6)) {
             const unsigned char *bytes=
@@ -733,7 +736,7 @@ NOEXPORT int validate_connect_addr(CLI *c) {
         }
         if(prohibited) {
             char *addr_txt=s_ntop(addr, sockaddr_len(addr));
-            s_log(LOG_ERR, "SOCKS connection to %s rejected", addr_txt);
+            s_log(LOG_ERR, "Proxy connection to %s rejected", addr_txt);
             str_free(addr_txt);
             return 0;
         }
@@ -1452,6 +1455,12 @@ NOEXPORT void connect_server_early(CLI *c) {
         throw_exception(c, 1);
     }
     str_free(request);
+    if(!validate_connect_addr(c)) {
+        fd_putline(c, c->local_wfd.fd, "HTTP/1.0 403 Forbidden");
+        fd_putline(c, c->local_wfd.fd, "Server: stunnel/" STUNNEL_VERSION);
+        fd_putline(c, c->local_wfd.fd, "");
+        throw_exception(c, 2); /* don't reset */
+    }
     fd_putline(c, c->local_wfd.fd, "HTTP/1.0 200 OK");
     fd_putline(c, c->local_wfd.fd, "Server: stunnel/" STUNNEL_VERSION);
     fd_putline(c, c->local_wfd.fd, "");
@@ -1763,6 +1772,12 @@ NOEXPORT char *base64(int encode, const char *in, int len) {
 
 /**************************************** capwin authentication support */
 
+NOEXPORT const char *capwin_server_init(SERVICE_OPTIONS *opt) {
+    if(!opt->protocol_host)
+        return "protocolHost not specified";
+    return NULL;
+}
+
 NOEXPORT void capwin_server_middle(CLI *c) {
     char *buffer, *user, *pass, *esc_user, *dn;
     const char *failure="FAILED";
@@ -1947,9 +1962,16 @@ NOEXPORT int ldap_auth(CLI *c, const char *dn, const char *pass) {
          0x01, 0x61, 0x84, 0x00, 0x00, 0x00, 0x07, 0x0a,
          0x01, 0x00, 0x04, 0x00, 0x04, 0x00};
 
-    /* reject parameters too long for simple encoding */
     dn_len=strlen(dn);
     pass_len=strlen(pass);
+    /* RFC 4513 5.1.2 protection: never send an unauthenticated bind (empty
+     * password), which servers may answer with success, establishing an
+     * anonymous authorization state (see also 6.3.1). */
+    if(!pass_len) {
+        s_log(LOG_ERR, "LDAP: Rejected an unauthenticated bind (empty password)");
+        return 1; /* FAILED */
+    }
+    /* reject parameters too long for simple encoding */
     sequence_len=dn_len+pass_len+12U;
     bind_len=dn_len+pass_len+7U;
     req_len=dn_len+pass_len+14U;

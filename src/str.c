@@ -256,10 +256,15 @@ void str_init(void) {
 
         hook_result=CRYPTO_set_mem_functions(str_alloc_detached_debug,
             str_realloc_detached_debug, str_free_debug);
-#if !defined(LIBRESSL_VERSION_NUMBER)
-        if(!hook_result)
+        if(!hook_result) {
+#if defined(LIBRESSL_VERSION_NUMBER)
+            /* LibreSSL rejects OpenSSL allocator hooks */
+            s_log(LOG_WARNING,
+                "CRYPTO_set_mem_functions failed: leak detection disabled");
+#else
             fatal("CRYPTO_set_mem_functions failed");
 #endif
+        }
     }
 #else
     CRYPTO_set_mem_ex_functions(str_alloc_detached_debug,

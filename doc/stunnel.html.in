@@ -2,13 +2,10 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en-US" xml:lang="en-US">
 <head>
   <meta charset="utf-8" />
-  <meta name="generator" content="pandoc 3.10.2" />
+  <meta name="generator" content="pandoc" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
   <title>stunnel TLS Proxy</title>
   <style>
-    /* Default styles provided by pandoc.
-    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
-    */
     html {
       color: #1a1a1a;
       background-color: #fdfdfd;
@@ -41,6 +38,7 @@
       body {
         background-color: transparent;
         color: black;
+        font-size: 12pt;
       }
       p, h2, h3 {
         orphans: 3;
@@ -90,7 +88,6 @@
       color: #606060;
     }
     code {
-      white-space: pre-wrap;
       font-family: Menlo, Monaco, Consolas, 'Lucida Console', monospace;
       font-size: 85%;
       margin: 0;
@@ -154,13 +151,10 @@
     #TOC a:not(:hover) {
       text-decoration: none;
     }
+    code{white-space: pre-wrap;}
     span.smallcaps{font-variant: small-caps;}
-    div.columns{display: flex; gap: 1.5em;}
-    div.column{flex: auto;}
-    @media screen {
-    div.columns{gap: min(4vw, 1.5em);}
-    div.column{overflow-x: auto;}
-    }
+    div.columns{display: flex; gap: min(4vw, 1.5em);}
+    div.column{flex: auto; overflow-x: auto;}
     div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
     /* The extra [class] is a hack that increases specificity enough to
        override a similar rule in reveal.js */
@@ -766,7 +760,11 @@ encryption on a separate port.</p>
 Samba. Support for this extension was dropped in Samba 3.0.0.</p></li>
 <li><p><em>capwin</em></p>
 <p><a href="https://www.capwin.org/"
-class="uri">https://www.capwin.org/</a> application support</p></li>
+class="uri">https://www.capwin.org/</a> application support</p>
+<p>Server-side authentication with an empty password is rejected instead
+of being sent to the LDAP server as an RFC 4513 <em>unauthenticated
+bind</em>, which some servers answer with success, establishing an
+anonymous authorization state (RFC 4513 6.3.1).</p></li>
 <li><p><em>capwinctrl</em></p>
 <p><a href="https://www.capwin.org/"
 class="uri">https://www.capwin.org/</a> application support</p>
@@ -774,7 +772,24 @@ class="uri">https://www.capwin.org/</a> application support</p>
 <li><p><em>connect</em></p>
 <p>Based on RFC 2817 - <em>Upgrading to TLS Within HTTP/1.1</em>,
 section 5.2 - <em>Requesting a Tunnel with CONNECT</em></p>
-<p>This protocol is only supported in client mode.</p></li>
+<p>In client mode, the CONNECT request target is specified with the
+<em>protocolHost</em> option.</p>
+<p>In server mode, <strong>stunnel</strong> acts as an HTTP CONNECT
+proxy: the target (HOST:PORT) named in the client’s CONNECT request is
+resolved and used as the remote endpoint of the connection, and the
+<em>connect</em> option of the service is ignored.</p>
+<p>Without client authentication this is an open proxy. Expose it only
+on trusted networks, preferably with TLS client certificate
+verification. <strong>stunnel</strong> resolves the target and answers
+the CONNECT request before the TLS handshake. A “200 OK” means that the
+target passed the address filter, not that a connection was made. The
+outbound connection is made after the handshake.</p>
+<p><strong>stunnel</strong> answers “403 Forbidden” for loopback and
+unspecified addresses (including their alternate encodings),
+interface-scoped IPv6 destinations, and Unix socket paths. This is not a
+network access policy: private and IPv4 link-local addresses are not
+blocked as ranges, and the host’s own non-loopback addresses may also
+pass the filter.</p></li>
 <li><p><em>imap</em></p>
 <p>Based on RFC 2595 - <em>Using TLS with IMAP, POP3 and
 ACAP</em></p></li>
@@ -954,6 +969,10 @@ with "accept".</p></li>
 <p>session cache size</p>
 <p><em>sessionCacheSize</em> specifies the maximum number of the
 internal session cache entries.</p>
+<p>With early SNI routing, the primary service and all its virtual
+services share the primary service’s <em>sessionCacheSize</em> limit.
+Setting <em>sessionCacheSize</em> in a secondary service does not impose
+a separate limit.</p>
 <p>The value of 0 can be used for unlimited size. It is not recommended
 for production use due to the risk of a memory exhaustion DoS
 attack.</p></li>
@@ -962,9 +981,25 @@ attack.</p></li>
 <p>This is the number of seconds to keep cached TLS sessions.</p></li>
 <li><p><strong>sessionResume</strong> = yes | no</p>
 <p>allow or disallow session resumption</p>
-<p>default: yes</p></li>
+<p>default: yes</p>
+<p>With early SNI routing, session resumption, including the internal
+session cache and TLS 1.3 tickets, requires <em>sessionResume</em> to be
+enabled on both the primary service and the selected virtual service.
+Setting <em>sessionResume</em> to <em>no</em> on the primary service
+disables session resumption for the entire listener.</p></li>
 <li><p><strong>sessiond</strong> = HOST:PORT</p>
-<p>address of sessiond TLS cache server</p></li>
+<p>address of sessiond TLS cache server</p>
+<p>Services using <em>redirect</em> neither store nor retrieve sessions
+via <em>sessiond</em>, even after successful authentication. The
+external cache does not preserve the authentication status needed by
+<em>redirect</em>. External cache operations require session resumption
+to be enabled; see <em>sessionResume</em> for early SNI routing. If SNI
+routing occurs after session lookup, configuring <em>redirect</em> or
+disabling session resumption on any secondary service disables
+<em>sessiond</em> lookups for the entire listener. The <em>redirect</em>
+and <em>sessiond</em> restrictions do not affect the internal session
+cache; internal resumption is controlled by
+<em>sessionResume</em>.</p></li>
 <li><p><strong>sni</strong> = SERVICE_NAME:SERVER_NAME_PATTERN (server
 mode)</p>
 <p>Use the service as a secondary service (a name-based virtual server)
@@ -981,6 +1016,29 @@ in client mode.</p>
 <p>The <em>connect</em> option of the secondary service is ignored when
 the <em>protocol</em> option is specified, as <em>protocol</em> connects
 to the remote host before TLS handshake.</p>
+<p>On TCP listeners with SNI virtual services and TLS 1.3-capable
+OpenSSL (1.1.1 or later), the requested name selects the service before
+PSK lookup and session resumption. Configure server PSK identities in
+the service that accepts them. Sessions are reusable only for the same
+primary service, selected service, and requested name; an absent name is
+distinct from a supplied name. A different context requires a new
+handshake. The primary service’s internal cache holds session IDs for
+all its virtual services. When sharing ticket keys or an external cache,
+keep service names and authentication policies consistent across nodes.
+Invalidate shared sessions when tightening a policy without renaming the
+service.</p>
+<p>When the SNI name matches a secondary service on these TCP servers,
+TLS 1.3 uses that service’s <em>ciphersuites</em> list, not the
+primary’s. The secondary’s <em>securityLevel</em> also applies during
+protocol version selection and ticket processing. To enforce a
+listener-wide restriction, set the relevant option before the first
+service section as a default, or set it explicitly in the primary and
+each secondary service.</p>
+<p>On those TCP servers, configure both <em>ticketKeySecret</em> and
+<em>ticketMacSecret</em> on the primary service to enable custom ticket
+keys. Configuring them only on a secondary service does not enable
+custom ticket keys. A secondary service can override both keys;
+otherwise it uses the primary service’s pair.</p>
 <p>Libwrap checks (Unix only) are performed twice: with the primary
 service name after TCP connection is accepted, and with the secondary
 service name during the TLS handshake.</p>

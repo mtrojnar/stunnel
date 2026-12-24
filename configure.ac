@@ -1,6 +1,6 @@
 # Process this file with autoconf to produce a configure script.
 
-AC_INIT([stunnel],[5.82])
+AC_INIT([stunnel],[5.83])
 
 AC_MSG_NOTICE([**************************************** initialization])
 PACKAGE_VERSION_MAJOR="${PACKAGE_VERSION%%.*}"
@@ -223,11 +223,6 @@ AC_SEARCH_LIBS([dlopen], [dl])
 AC_SEARCH_LIBS([shl_load], [dld])
 # Checks for optional libraries
 AC_SEARCH_LIBS([mi_malloc], [mimalloc])
-
-# Add BeOS libraries
-if test "x${host_os}" = "xbeos"; then
-    LIBS="${LIBS} -lbe -lroot -lbind"
-fi
 
 AC_MSG_NOTICE([**************************************** library functions])
 # safe string operations

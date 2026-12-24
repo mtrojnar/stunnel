@@ -29,6 +29,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
     TypeVar
 )
@@ -187,6 +188,7 @@ class Config(NamedTuple):
     debug: int
     port: int
     versions: Dict[str, Tuple[int, int, int]]
+    tls_features: Set[str]
 
 
 async def openssl_dtls_args(cfg: Config) -> List[str]:
@@ -446,6 +448,10 @@ class TestLogs(PrintLogs):
                 f"Could not parse OpenSSL version: {openssl_version}")
         numeric_version = tuple(int(x) for x in match.groups())
         self.cfg.versions["stunnel-openssl"] = numeric_version
+        features = re.search(r"^Threading:.* TLS:(\S+)", p_err, re.MULTILINE)
+        if not features:
+            raise OutputError(f"Could not parse TLS features in the `{cmd_str}` output:\n{p_err}")
+        self.cfg.tls_features.update(features.group(1).split(","))
         if 'AUTOPKGTEST_TMP' not in os.environ and numeric_version < (1, 0, 1):
             raise UnsupportedVersion(
                 f"OpenSSL version {openssl_version} is deprecated and not supported")
@@ -540,6 +546,11 @@ class TestResult():
         return "UNKNOWN"
 
 
+    def missing_events(self) -> str:
+        """Describe unmet expectations at cleanup."""
+        return f"{self.events.count} of {self.events.success} event(s) not found"
+
+
     async def set_result(self) -> str:
         """Determine the test result."""
         tag = "set_result"
@@ -560,8 +571,7 @@ class TestResult():
                     )
                 )
                 if self.events.count > 0 and result != "skipped":
-                    self.logger.info(f"Error: {self.events.count}"
-                        + f" of {self.events.success} event(s) not found")
+                    self.logger.info(f"Error: {self.missing_events()}")
                     result = "failed"
                 if result == "UNKNOWN":
                     result = "succeeded"
@@ -2107,7 +2117,8 @@ def parse_args() -> Config:
             summary=os.path.join(args.logs, "summary.log"),
             debug=args.debug,
             port=args.port,
-            versions={}
+            versions={},
+            tls_features=set()
         )
 
 

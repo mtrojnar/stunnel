@@ -1,6 +1,44 @@
 # stunnel change log
 
 
+### Version 5.83, 2026.12.24, urgency: HIGH
+* Security bugfixes
+  - TCP servers with TLS 1.3-capable OpenSSL now prevent session reuse
+    across SNI services or hostnames (thanks to Jose A. Diaz and
+    Özgün Kültekin).
+  - These servers now use early SNI selection. Review each virtual
+    service's PSKs, TLS 1.3 "ciphersuites" and "securityLevel".
+    Resumption requires "sessionResume = yes" on both the primary
+    and selected services.
+  - Services with "redirect" or "sessionResume = no" no longer use
+    "sessiond". With late SNI selection, either setting on a virtual
+    service disables lookups for the entire listener.
+  - Server-side "protocol = connect" now blocks loopback and unspecified
+    addresses, interface-scoped IPv6 addresses and Unix sockets. Private
+    networks remain reachable (thanks to Jose A. Diaz).
+  - CapWIN servers now reject empty passwords and require "protocolHost"
+    at startup instead of crashing without it (thanks to Jose A. Diaz).
+  - Updated OpenSSL to 3.5.10 on Windows and Android, and the Windows
+    FIPS provider to 3.5.9.
+  - Removed nine roots from the Windows CA bundle, including the
+    compromised eMudhra certificates.
+* Bugfixes
+  - Clients no longer automatically send IP addresses in SNI, fixing
+    connection failures with LibreSSL.
+  - Fixed LibreSSL build failures, including on Windows, and a LibreSSL
+    4.3.2 client crash on TLS 1.3 session tickets (thanks to Jose A. Diaz
+    and Masahito Yamaga).
+* Features and compatibility
+  - With early SNI selection, virtual services share the primary service's
+    session cache limit and can override its ticket keys.
+  - FIPS mode now prefers hybrid post-quantum key exchange
+    (X25519MLKEM768) when available with OpenSSL 3.5 or later.
+  - Enabled "checkHost", "checkEmail" and "checkIP" with LibreSSL
+    (thanks to Masahito Yamaga).
+  - Added ARM64 Android binaries. Both ARM32 and ARM64 require Android 5.1
+    or later.
+  - Dropped support for OS/2, BeOS, Ultrix, SunOS 4 and Windows 2000.
+
 ### Version 5.82, 2026.09.17, urgency: MEDIUM
 * Bugfixes
   - Fixed premature connection closure on macOS when the peer half-closed

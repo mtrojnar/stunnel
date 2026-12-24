@@ -22,7 +22,6 @@
 
 
 
-
 VPATH = @srcdir@
 am__is_gnu_make = { \
   if test -z '$(MAKELEVEL)'; then \
@@ -108,8 +107,7 @@ am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
 	$(top_srcdir)/configure.ac
 am__configure_deps = $(am__aclocal_m4_deps) $(CONFIGURE_DEPENDENCIES) \
 	$(ACLOCAL_M4)
-DIST_COMMON = $(srcdir)/Makefile.am $(dist_noinst_DATA) \
-	$(am__DIST_COMMON)
+DIST_COMMON = $(srcdir)/Makefile.am $(am__DIST_COMMON)
 mkinstalldirs = $(install_sh) -d
 CONFIG_HEADER = config.h
 CONFIG_CLEAN_FILES = version.h
@@ -228,7 +226,6 @@ am__can_run_installinfo = \
     n|no|NO) false;; \
     *) (install-info --version) >/dev/null 2>&1;; \
   esac
-DATA = $(dist_noinst_DATA)
 am__tagged_files = $(HEADERS) $(SOURCES) $(TAGS_FILES) $(LISP) \
 	config.h.in
 # Read a list of newline-separated strings from the standard input,
@@ -395,10 +392,14 @@ win32_gui_sources = ui_win_gui.c resources.h resources.rc stunnel.ico \
 win32_cli_sources = ui_win_cli.c
 stunnel_SOURCES = $(common_headers) $(common_sources) $(unix_sources)
 bin_SCRIPTS = stunnel3
-EXTRA_DIST = stunnel3.in os2.mak.in $(win32_gui_sources) \
-	$(win32_cli_sources) make.bat makece.bat makew32.bat mingw.mk \
-	mingw.mak evc.mak vc.mak
-CLEANFILES = stunnel3 os2.mak
+
+###############################################################################
+# Remaining files to be included                                              #
+###############################################################################
+EXTRA_DIST = stunnel3.in $(win32_gui_sources) $(win32_cli_sources) \
+	make.bat makece.bat makew32.bat mingw.mk mingw.mak evc.mak \
+	vc.mak
+CLEANFILES = stunnel3
 
 # Red Hat "by design" bug #82369
 
@@ -420,11 +421,6 @@ edit = sed \
 pkglib_LTLIBRARIES = libstunnel.la
 libstunnel_la_SOURCES = $(shared_sources)
 libstunnel_la_LDFLAGS = -avoid-version
-
-###############################################################################
-# Remaining files to be included                                              #
-###############################################################################
-dist_noinst_DATA = os2.mak
 all: config.h
 	$(MAKE) $(AM_MAKEFLAGS) all-am
 
@@ -1039,8 +1035,7 @@ distdir-am: $(DISTFILES)
 	done
 check-am: all-am
 check: check-am
-all-am: Makefile $(PROGRAMS) $(LTLIBRARIES) $(SCRIPTS) $(DATA) \
-		config.h
+all-am: Makefile $(PROGRAMS) $(LTLIBRARIES) $(SCRIPTS) config.h
 installdirs:
 	for dir in "$(DESTDIR)$(bindir)" "$(DESTDIR)$(pkglibdir)" "$(DESTDIR)$(bindir)"; do \
 	  test -z "$$dir" || $(MKDIR_P) "$$dir"; \
@@ -1212,10 +1207,9 @@ uninstall-am: uninstall-binPROGRAMS uninstall-binSCRIPTS \
 
 .PRECIOUS: Makefile
 
-stunnel3 os2.mak: Makefile
+stunnel3: Makefile
 	$(edit) '$(srcdir)/$@.in' >$@
 stunnel3: $(srcdir)/stunnel3.in
-os2.mak: $(srcdir)/os2.mak.in
 
 ###############################################################################
 # Win32 executables                                                           #

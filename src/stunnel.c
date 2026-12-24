@@ -59,16 +59,8 @@
 
 /**************************************** prototypes */
 
-#ifdef __INNOTEK_LIBC__
-struct sockaddr_un {
-    u_char  sun_len;             /* sockaddr len including null */
-    u_char  sun_family;          /* AF_OS2 or AF_UNIX */
-    char    sun_path[108];       /* path name */
-};
-#endif
-
 NOEXPORT void terminate_threads(void);
-#if !defined(USE_WIN32) && !defined(USE_OS2)
+#if !defined(USE_WIN32)
 NOEXPORT void pid_status_nohang(const char *info);
 NOEXPORT void status_info(int pid, int status, const char *info);
 #endif
@@ -139,7 +131,6 @@ int stunnel_init(void) { /* basic initialization */
     if(WSAStartup(MAKEWORD(2, 2), &wsa_state))
         return 1; /* error */
 #endif
-    resolver_init();
     return 0;
 }
 
@@ -226,7 +217,7 @@ int main_configure(char *arg1, char *arg2) {
     }
 #endif /* HAVE_CHROOT */
 
-#if !defined(USE_WIN32) && !defined(__vms) && !defined(USE_OS2)
+#if !defined(USE_WIN32) && !defined(__vms)
     if(drop_privileges(1)) {
         log_flush(LOG_MODE_ERROR);
         return 1;
@@ -249,7 +240,7 @@ int main_configure(char *arg1, char *arg2) {
 }
 
 int drop_privileges(int critical) {
-#if defined(USE_WIN32) || defined(__vms) || defined(USE_OS2)
+#if defined(USE_WIN32) || defined(__vms)
     (void)critical; /* squash the unused parameter warning */
 #else
 #ifdef HAVE_SETGROUPS
@@ -370,7 +361,7 @@ NOEXPORT void terminate_threads(void) {
 
 /**************************************** Unix-specific initialization */
 
-#if !defined(USE_WIN32) && !defined(USE_OS2)
+#if !defined(USE_WIN32)
 
 NOEXPORT void pid_status_nohang(const char *info) {
     int pid, status;
@@ -414,7 +405,7 @@ NOEXPORT void status_info(int pid, int status, const char *info) {
 #endif
 }
 
-#endif /* !defined(USE_WIN32) && !defined(USE_OS2) */
+#endif /* !defined(USE_WIN32) */
 
 /**************************************** main loop accepting connections */
 
@@ -437,6 +428,7 @@ void daemon_loop(void) {
         int num=s_poll_wait(fds, -1, -1);
         if(num>=0) {
             SERVICE_OPTIONS *opt;
+
             s_log(LOG_DEBUG, "Found %d ready file descriptor(s)", num);
             if(service_options.log_level>=LOG_DEBUG) /* performance optimization */
                 s_poll_dump(fds, LOG_DEBUG);
@@ -445,6 +437,7 @@ void daemon_loop(void) {
                     break; /* terminate daemon_loop */
             for(opt=service_options.next; opt; opt=opt->next) {
                 unsigned i;
+
                 for(i=0; i<opt->local_addr.num; ++i) {
                     SOCKET fd=opt->local_fd[i];
 
@@ -834,6 +827,7 @@ NOEXPORT int bind_ports(void) {
        bind_ports() was not fully performed */
     for(opt=service_options.next; opt; opt=opt->next) {
         unsigned i;
+
         for(i=0; i<opt->local_addr.num; ++i)
             opt->local_fd[i]=INVALID_SOCKET;
     }
@@ -843,9 +837,11 @@ NOEXPORT int bind_ports(void) {
         opt->bound_ports=0;
         if(opt->local_addr.num) { /* ports to bind for this service */
             unsigned i;
+
             s_log(LOG_DEBUG, "Binding service [%s]", opt->servname);
             for(i=0; i<opt->local_addr.num; ++i) {
                 SOCKET fd;
+
                 fd=bind_port(opt, listening_section, i);
                 opt->local_fd[i]=fd;
                 if(fd!=INVALID_SOCKET) {
@@ -1019,35 +1015,6 @@ NOEXPORT int pipe_init(SOCKET socket_vector[2], const char *name) {
 
     if(make_sockets(socket_vector, SOCK_STREAM))
         return 1;
-#elif defined(__INNOTEK_LIBC__)
-    /* Innotek port of GCC can not use select on a pipe:
-     * use local socket instead */
-    struct sockaddr_un un;
-    fd_set set_pipe;
-    int pipe_in;
-
-    FD_ZERO(&set_pipe);
-    socket_vector[0]=s_socket(PF_OS2, SOCK_STREAM, 0, 0, "socket#1");
-    socket_vector[1]=s_socket(PF_OS2, SOCK_STREAM, 0, 0, "socket#2");
-
-    /* connect the two endpoints */
-    memset(&un, 0, sizeof un);
-    un.sun_len=sizeof un;
-    un.sun_family=AF_OS2;
-    sprintf(un.sun_path, "\\socket\\stunnel-%s-%u", name, getpid());
-    /* make the first endpoint listen */
-    bind(socket_vector[0], (struct sockaddr *)&un, sizeof un);
-    listen(socket_vector[0], 1);
-    connect(socket_vector[1], (struct sockaddr *)&un, sizeof un);
-    FD_SET(socket_vector[0], &set_pipe);
-    if(select(socket_vector[0]+1, &set_pipe, NULL, NULL, NULL)>0) {
-        pipe_in=socket_vector[0];
-        socket_vector[0]=s_accept(socket_vector[0], NULL, 0, 0, "accept");
-        closesocket(pipe_in);
-    } else {
-        sockerror("select");
-        return 1;
-    }
 #else /* Unix */
     if(s_pipe(socket_vector, 1, name))
         return 1;
@@ -1149,6 +1116,7 @@ NOEXPORT void reload_config(void) {
 
     if(options_parse(CONF_RELOAD)) {
         s_log(LOG_ERR, "Failed to reload the configuration file");
+        ui_reload_result(RELOAD_REJECTED);
         return;
     }
     unbind_ports();
@@ -1174,6 +1142,7 @@ NOEXPORT void reload_config(void) {
     /* we use "|" instead of "||" to attempt initialization of both subsystems */
     if(bind_ports() | exec_connect_start()) { /* failed */
         unbind_ports();
+        ui_reload_result(RELOAD_RETRYING);
         s_poll_sleep(delay/1000, delay%1000); /* sleep to avoid log trashing */
         signal_post(SIGNAL_RELOAD_CONFIG); /* retry */
         delay*=2;
@@ -1181,6 +1150,7 @@ NOEXPORT void reload_config(void) {
             delay=10000;
     } else { /* success */
         delay=10; /* reset back to 10ms */
+        ui_reload_result(RELOAD_COMPLETED);
     }
 }
 
@@ -1382,7 +1352,11 @@ void stunnel_info(int level) {
     features=str_cat(features, "SELECT");
 #endif /* defined(USE_POLL) */
     /* supported IP version parameter */
-    features=str_cat(features, use_ipv6() ? ",IPv6" : ",IPv4");
+#ifdef USE_IPV6
+    features=str_cat(features, ",IPv6");
+#else /* defined(USE_IPV6) */
+    features=str_cat(features, ",IPv4");
+#endif /* defined(USE_IPV6) */
 #ifdef USE_SYSTEMD
     features=str_cat(features, ",SYSTEMD");
 #endif /* defined(USE_SYSTEMD) */
@@ -1421,6 +1395,9 @@ void stunnel_info(int level) {
     if(tls_feature_found)
         features=str_cat(features, ",");
     features=str_cat(features, "SNI");
+#ifdef USE_EARLY_SNI
+    features=str_cat(features, ",EARLY_SNI");
+#endif
     tls_feature_found=1;
 #endif /* !defined(OPENSSL_NO_TLSEXT) */
 #ifdef USE_DTLS

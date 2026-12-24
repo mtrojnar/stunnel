@@ -160,7 +160,7 @@ typedef enum {
     FILE_MODE_OVERWRITE
 } FILE_MODE;
 
-typedef union sockaddr_union {
+typedef union {
     struct sockaddr sa;
     struct sockaddr_in in;
 #ifdef USE_IPV6
@@ -251,14 +251,14 @@ typedef struct psk_keys_struct {
     unsigned key_len;
     struct psk_keys_struct *next;
 } PSK_KEYS;
-typedef struct psk_table_struct {
+typedef struct {
     PSK_KEYS **val;
     size_t num;
 } PSK_TABLE;
 #endif /* !defined(OPENSSL_NO_PSK) */
 
 #if OPENSSL_VERSION_NUMBER>=0x10000000L
-typedef struct ticket_key_struct {
+typedef struct {
     unsigned char *key_val;
     int key_len;
 } TICKET_KEY;
@@ -420,6 +420,7 @@ struct service_options_struct {
         unsigned local:1;               /* outgoing interface specified */
         unsigned session_resume:1;      /* enable session resumption */
         unsigned sessiond:1;
+        unsigned sessiond_lookup:1;     /* allow external session lookup */
 #ifndef USE_WIN32
         unsigned pty:1;
         unsigned transparent_src:1;
@@ -529,7 +530,11 @@ struct client_data_struct {
     jmp_buf *exception_pointer;
 
     SSL *ssl;                                              /* TLS connection */
-    SERVICE_OPTIONS *opt;
+    SERVICE_OPTIONS *primary; /* owns the session cache and SNI service list */
+    SERVICE_OPTIONS *opt; /* active service, borrowed from primary */
+#ifdef USE_EARLY_SNI
+    char *sni_name; /* early routing decision; empty for an absent name */
+#endif
     TLS_DATA *tls;
 
 #ifdef USE_OS_THREADS
@@ -591,7 +596,7 @@ void main_cleanup(void);
 int drop_privileges(int critical);
 void daemon_loop(void);
 void signal_post(uint8_t sig);
-#if !defined(USE_WIN32) && !defined(USE_OS2)
+#if !defined(USE_WIN32)
 void pid_status_hang(const char *info);
 #endif
 void stunnel_info(int level);
@@ -668,8 +673,9 @@ int cron_init(void);
 
 /**************************************** prototypes for ssl.c */
 
-extern int index_ssl_cli, index_ssl_ctx_opt;
+extern int index_ssl_cli;
 extern int index_session_authenticated, index_session_connect_address;
+extern int index_session_sessiond;
 #if OPENSSL_VERSION_NUMBER<0x10100000L
 extern int unsafe_openssl;
 #endif /* OpenSSL version < 1.1.0 */
@@ -708,6 +714,7 @@ int DH_set0_pqg(DH *dh, BIGNUM *p, BIGNUM *q, BIGNUM *g);
 void psk_sort(PSK_TABLE *table, PSK_KEYS *head);
 PSK_KEYS *psk_find(const PSK_TABLE *table, const char *identity);
 #endif /* !defined(OPENSSL_NO_PSK) */
+int session_resume_enabled(const CLI *c);
 void print_session_id(const char *txt, SSL_SESSION *sess);
 void ssl_error(CLI *c, const char *txt);
 
@@ -783,7 +790,7 @@ int drain_udp_datagrams(CLI *c, SOCKET fd);
 
 CLI *alloc_client(SERVICE_OPTIONS *opt);
 void free_client(CLI *c);
-#if defined(USE_WIN32) || defined(USE_OS2)
+#if defined(USE_WIN32)
 unsigned __stdcall
 #else
 void *
@@ -831,9 +838,6 @@ const char *protocol_init(SERVICE_OPTIONS *opt);
 
 /**************************************** prototypes for resolver.c */
 
-void resolver_init(void);
-int use_ipv6(void);
-
 unsigned name2addr(SOCKADDR_UNION *addr, char *name, int passive);
 unsigned hostport2addr(SOCKADDR_UNION *addr, char *host_name, const char *port_name, int passive);
 
@@ -876,13 +880,13 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen,
 extern CLI *thread_head;
 #endif
 
-int s_atomic_add_debug(int *val, int amount, int type,
+int s_atomic_add_debug(int *val, int amount, LOCK_TYPE type,
     const char *file, int line);
 #define s_atomic_add(a, b, c) \
     s_atomic_add_debug((a), (b), (c), __FILE__, __LINE__)
-CRYPTO_RWLOCK *s_read_lock_debug(int type, const char *file, int line);
+CRYPTO_RWLOCK *s_read_lock_debug(LOCK_TYPE type, const char *file, int line);
 #define s_read_lock(a) s_read_lock_debug((a), __FILE__, __LINE__)
-CRYPTO_RWLOCK *s_write_lock_debug(int type, const char *file, int line);
+CRYPTO_RWLOCK *s_write_lock_debug(LOCK_TYPE type, const char *file, int line);
 #define s_write_lock(a) s_write_lock_debug((a), __FILE__, __LINE__)
 void s_unlock_debug(CRYPTO_RWLOCK *lock, const char *file, int line);
 #define s_unlock(a) s_unlock_debug((a), __FILE__, __LINE__)
@@ -906,12 +910,6 @@ typedef struct CONTEXT_STRUCTURE {
 } CONTEXT;
 extern CONTEXT *ready_head, *ready_tail;
 extern CONTEXT *waiting_head, *waiting_tail;
-#endif
-
-#ifdef _WIN32_WCE
-long _beginthread(void (*start_address)(void *arglist),
-    int stack_size, void *arglist);
-void _endthread(void);
 #endif
 
 #ifdef DEBUG_STACK_SIZE
@@ -1013,7 +1011,14 @@ int safe_memcmp(const void *s1, const void *s2, size_t n);
 
 /**************************************** prototypes for ui_*.c */
 
+typedef enum {
+    RELOAD_REJECTED,            /* parsing failed; the old configuration runs */
+    RELOAD_RETRYING,            /* applied, but binding failed; retry pending */
+    RELOAD_COMPLETED            /* applied, and all services are bound */
+} RELOAD_RESULT;
+
 void ui_config_reloaded(void);
+void ui_reload_result(const RELOAD_RESULT result);
 void ui_new_chain(const unsigned section_number);
 void ui_clients(const long client_count);
 

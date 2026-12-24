@@ -41,16 +41,14 @@
 #include "prototypes.h"
 
 NOEXPORT int main_unix(int argc, char *argv[]);
-#if !defined(__vms) && !defined(USE_OS2)
+#if !defined(__vms)
 NOEXPORT int daemonize(int fd);
 NOEXPORT int create_pid(void);
 NOEXPORT void delete_pid(void);
 #endif
-#ifndef USE_OS2
 NOEXPORT void signal_handler(int sig);
 NOEXPORT int signal_set(int sig, void (*handler)(int));
 NOEXPORT int signal_set_if_not_ignored(int sig);
-#endif
 
 int main(int argc, char* argv[]) { /* execution begins here 8-) */
     int retval;
@@ -69,7 +67,7 @@ int main(int argc, char* argv[]) { /* execution begins here 8-) */
 NOEXPORT int main_unix(int argc, char* argv[]) {
     int configure_status;
 
-#if !defined(__vms) && !defined(USE_OS2)
+#if !defined(__vms)
     int fd;
 
     fd=open("/dev/null", O_RDWR); /* open /dev/null before chroot */
@@ -88,7 +86,7 @@ NOEXPORT int main_unix(int argc, char* argv[]) {
         return 0;
     }
     if(service_options.next) { /* there are service sections -> daemon mode */
-#if !defined(__vms) && !defined(USE_OS2)
+#if !defined(__vms)
         if(daemonize(fd)) {
             (void)close(fd);
             return 1;
@@ -101,7 +99,6 @@ NOEXPORT int main_unix(int argc, char* argv[]) {
         if(create_pid())
             return 1;
 #endif
-#ifndef USE_OS2
         {
             int signal_errors;
 
@@ -125,7 +122,6 @@ NOEXPORT int main_unix(int argc, char* argv[]) {
                 return 1;
             }
         }
-#endif
 #ifdef USE_FORK
         setpgid(0, 0); /* create a new process group if needed */
 #endif
@@ -139,15 +135,15 @@ NOEXPORT int main_unix(int argc, char* argv[]) {
             ;
         s_log(LOG_NOTICE, "Service processes terminated");
 #endif
-#if !defined(__vms) && !defined(USE_OS2)
+#if !defined(__vms)
         delete_pid();
 #endif /* standard Unix */
     } else { /* inetd mode */
         CLI *c;
-#if !defined(__vms) && !defined(USE_OS2)
+
+#if !defined(__vms)
         (void)close(fd);
 #endif /* standard Unix */
-#ifndef USE_OS2
         {
             int signal_errors;
 
@@ -158,22 +154,20 @@ NOEXPORT int main_unix(int argc, char* argv[]) {
             if(signal_errors)
                 return 1;
         }
-#endif
         set_nonblock(0, 1); /* stdin */
         set_nonblock(1, 1); /* stdout */
         c=alloc_client(&service_options);
         c->local_rfd.fd=0;
         c->local_wfd.fd=1;
         (void)tls_alloc(c, ui_tls, NULL);
-        (void)service_up_ref(&service_options);
+        (void)service_up_ref(c->primary);
         client_main(c);
-        service_free(c->opt);
+        service_free(c->primary);
         free_client(c);
     }
     return 0;
 }
 
-#ifndef USE_OS2
 NOEXPORT void signal_handler(int sig) {
     int saved_errno;
 
@@ -207,9 +201,8 @@ NOEXPORT int signal_set_if_not_ignored(int sig) {
         return signal_set(sig, signal_handler);
     return 0;
 }
-#endif
 
-#if !defined(__vms) && !defined(USE_OS2)
+#if !defined(__vms)
 
 NOEXPORT int daemonize(int fd) { /* go to background */
     if(global_options.option.foreground)
@@ -233,7 +226,7 @@ NOEXPORT int daemonize(int fd) { /* go to background */
             return 1;
         }
     }
-#if defined(HAVE_DAEMON) && !defined(__BEOS__)
+#if defined(HAVE_DAEMON)
     /* set noclose option when calling daemon() function,
      * so it does not require /dev/null device in the chrooted directory */
     if(daemon(0, 1)==-1) {
@@ -284,6 +277,7 @@ NOEXPORT int create_pid(void) {
     if(write(pf, pid, strlen(pid))<(int)strlen(pid)) {
         s_log(LOG_ERR, "Cannot write pid file %s", global_options.pidfile);
         ioerror("write");
+        str_free(pid);
         (void)close(pf);
         return 1;
     }
@@ -310,6 +304,10 @@ NOEXPORT void delete_pid(void) {
 
 void ui_config_reloaded(void) {
     /* no action */
+}
+
+void ui_reload_result(const RELOAD_RESULT result) {
+    (void)result; /* squash the unused parameter warning */
 }
 
 #ifdef ICON_IMAGE

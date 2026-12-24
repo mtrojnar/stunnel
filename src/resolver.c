@@ -49,22 +49,6 @@
 
 /**************************************** prototypes */
 
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-
-typedef int (CALLBACK * GETADDRINFO) (const char *node,
-    const char *service, const struct addrinfo *hints, struct addrinfo **res);
-typedef void (CALLBACK * FREEADDRINFO) (struct addrinfo *res);
-typedef int (CALLBACK * GETNAMEINFO) (const struct sockaddr *sa,
-    socklen_t salen, char *host, size_t hostlen, char *serv, size_t servlen,
-    int flags);
-NOEXPORT GETADDRINFO s_getaddrinfo;
-NOEXPORT FREEADDRINFO s_freeaddrinfo;
-NOEXPORT GETNAMEINFO s_getnameinfo;
-
-NOEXPORT int get_ipv6(LPTSTR file);
-
-#endif /* defined(USE_WIN32) && !defined(_WIN32_WCE) */
-
 NOEXPORT void addrlist2addr(SOCKADDR_UNION *addr,
     SOCKADDR_LIST *addr_list);
 NOEXPORT void addrlist_reset(SOCKADDR_LIST *addr_list);
@@ -109,62 +93,6 @@ NOEXPORT int alloc_addresses(struct hostent *h, const struct addrinfo *hints,
 NOEXPORT void freeaddrinfo(struct addrinfo *current);
 
 #endif /* !defined HAVE_GETADDRINFO */
-
-/**************************************** resolver initialization */
-
-void resolver_init(void) {
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-    if(get_ipv6(TEXT("ws2_32.dll"))) /* IPv6 in Windows XP or higher */
-        return;
-    if(get_ipv6(TEXT("wship6.dll"))) /* experimental IPv6 for Windows 2000 */
-        return;
-    /* fall back to the built-in emulation */
-#endif
-}
-
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-#ifdef __GNUC__
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wpragmas"
-#pragma GCC diagnostic ignored "-Wcast-function-type"
-#endif /* __GNUC__ */
-NOEXPORT int get_ipv6(LPTSTR file) {
-    HINSTANCE handle;
-
-    handle=LoadLibrary(file);
-    if(!handle)
-        return 0;
-    /* GetProcAddress() requires converting its generic entry point. */
-    /* cppcheck-suppress-begin misra-c2012-11.3 */
-    s_getaddrinfo=(GETADDRINFO)GetProcAddress(handle, "getaddrinfo");
-    s_freeaddrinfo=(FREEADDRINFO)GetProcAddress(handle, "freeaddrinfo");
-    s_getnameinfo=(GETNAMEINFO)GetProcAddress(handle, "getnameinfo");
-    /* cppcheck-suppress-end misra-c2012-11.3 */
-    if(!s_getaddrinfo || !s_freeaddrinfo || !s_getnameinfo) {
-        s_getaddrinfo=NULL;
-        s_freeaddrinfo=NULL;
-        s_getnameinfo=NULL;
-        (void)FreeLibrary(handle);
-        return 0;
-    }
-    return 1; /* IPv6 detected -> OK */
-}
-#ifdef __GNUC__
-#pragma GCC diagnostic pop
-#endif /* __GNUC__ */
-#endif
-
-int use_ipv6(void) {
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-    return s_getaddrinfo != NULL;
-#else /* defined(USE_WIN32) && !defined(_WIN32_WCE) */
-#if defined(USE_IPV6)
-    return 1;
-#else /* defined(USE_IPV6) */
-    return 0;
-#endif /* defined(USE_IPV6) */
-#endif /* defined(USE_WIN32) && !defined(_WIN32_WCE) */
-}
 
 /**************************************** stunnel resolver API */
 
@@ -450,10 +378,6 @@ NOEXPORT int getaddrinfo(const char *node, const char *service,
 
     if(!node)
         node=(hints->ai_flags & AI_PASSIVE) ? DEFAULT_ANY : DEFAULT_LOOPBACK;
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-    if(s_getaddrinfo)
-        return s_getaddrinfo(node, service, hints, res);
-#endif
     /* decode service name */
     errno=0;
     /* Cppcheck does not recognize the adjacent errno protocol. */
@@ -587,12 +511,6 @@ NOEXPORT int alloc_addresses(struct hostent *h, const struct addrinfo *hints,
 NOEXPORT void freeaddrinfo(struct addrinfo *current) {
     struct addrinfo *next;
 
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-    if(s_freeaddrinfo) {
-        s_freeaddrinfo(current);
-    return;
-    }
-#endif
     while(current) {
         str_free(current->ai_addr);
         str_free(current->ai_canonname);
@@ -659,11 +577,6 @@ const char *s_gai_strerror(int err) {
 #ifndef HAVE_GETNAMEINFO
 int getnameinfo(const struct sockaddr *sa, socklen_t salen,
     char *host, size_t hostlen, char *serv, size_t servlen, int flags) {
-
-#if defined(USE_WIN32) && !defined(_WIN32_WCE)
-    if(s_getnameinfo)
-        return s_getnameinfo(sa, salen, host, hostlen, serv, servlen, flags);
-#endif
 
     if(host && hostlen) {
 #if defined(USE_IPV6) && !defined(USE_WIN32)

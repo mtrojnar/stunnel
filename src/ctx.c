@@ -69,7 +69,13 @@ int dh_temp_params=0;
 
 /* SNI */
 #ifndef OPENSSL_NO_TLSEXT
+#ifdef USE_EARLY_SNI
+NOEXPORT int client_hello_cb(SSL *ssl, int *ad, void *arg);
+NOEXPORT int client_hello_name(SSL *ssl, char *name);
+NOEXPORT int sni_bind_session(CLI *c);
+#endif
 NOEXPORT int servername_cb(SSL *ssl, int *ad, void *arg);
+NOEXPORT int sni_route(CLI *c, const char *name);
 NOEXPORT int matches_wildcard(const char *servername, const char *pattern);
 #endif
 
@@ -149,18 +155,19 @@ NOEXPORT void session_cache_save(CLI *c, SSL_SESSION *sess);
 NOEXPORT SSL_SESSION *SSL_SESSION_dup(SSL_SESSION *src);
 #endif
 NOEXPORT SSL_SESSION *sess_get_cb(SSL *ssl,
-#if OPENSSL_VERSION_NUMBER>=0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
+#if OPENSSL_VERSION_NUMBER>=0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
     const
 #endif
     unsigned char *key, int key_len, int *do_copy);
 NOEXPORT void sess_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess);
 
 /* sessiond interface */
-NOEXPORT void cache_new(SSL *ssl, SSL_SESSION *sess);
-NOEXPORT SSL_SESSION *cache_get(SSL *ssl, const unsigned char *key,
-    int key_len);
-NOEXPORT void cache_remove(SSL_CTX *ctx, SSL_SESSION *sess);
-NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
+NOEXPORT int cache_sessiond_set(SSL_SESSION *sess, SOCKADDR_UNION *addr);
+NOEXPORT void cache_new(SOCKADDR_UNION *addr, SSL_SESSION *sess);
+NOEXPORT SSL_SESSION *cache_get(SOCKADDR_UNION *addr,
+    const unsigned char *key, int key_len);
+NOEXPORT void cache_remove(SSL_SESSION *sess);
+NOEXPORT void cache_transfer(SOCKADDR_UNION *addr, const u_char type,
     const long timeout, const u_char *key, const size_t key_len,
     const u_char *val, const size_t val_len,
     unsigned char **ret, size_t *ret_len);
@@ -538,11 +545,6 @@ int context_init(SERVICE_OPTIONS *section) { /* init TLS context */
     }
 #endif /* OPENSSL_VERSION_NUMBER>=0x10100000L */
 
-    /* allow callbacks to access their SERVICE_OPTIONS structure */
-    if(!SSL_CTX_set_ex_data(section->ctx, index_ssl_ctx_opt, section)) {
-        ssl_error(NULL, "SSL_CTX_set_ex_data");
-        return 1; /* FAILED */
-    }
     current_section=section; /* setup current section for callbacks */
 
 #if OPENSSL_VERSION_NUMBER>=0x10100000L
@@ -732,6 +734,11 @@ int context_init(SERVICE_OPTIONS *section) { /* init TLS context */
     if(!section->option.client) {
         long sni_result;
 
+#ifdef USE_EARLY_SNI
+        /* Secondary sections can be configured after the primary SSL_CTX. */
+        if(!socket_type_is_datagram(section->sock_type))
+            SSL_CTX_set_client_hello_cb(section->ctx, client_hello_cb, NULL);
+#endif
         sni_result=SSL_CTX_set_tlsext_servername_callback(section->ctx,
             servername_cb);
         if(!sni_result) {
@@ -775,56 +782,190 @@ void context_cleanup(SERVICE_OPTIONS *section) {
 
 #ifndef OPENSSL_NO_TLSEXT
 
-NOEXPORT int servername_cb(SSL *ssl, int *ad, void *arg) {
-    const char *servername=SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+#ifdef USE_EARLY_SNI
+NOEXPORT int client_hello_cb(SSL *ssl, int *ad, void *arg) {
     CLI *c=SSL_get_ex_data(ssl, index_ssl_cli);
-    SERVERNAME_LIST *list;
+    char name[TLSEXT_MAXLEN_host_name+1];
 
-    /* leave the alert type at SSL_AD_UNRECOGNIZED_NAME */
-    (void)ad; /* squash the unused parameter warning */
     (void)arg; /* squash the unused parameter warning */
+    if(!c->primary->servername_list_head)
+        return SSL_CLIENT_HELLO_SUCCESS;
+    if(client_hello_name(ssl, name)) {
+        *ad=SSL_AD_DECODE_ERROR;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    if(c->sni_name) { /* repeated ClientHello: never switch services twice */
+        /* RFC 6066 omits server_name during renegotiation. */
+        if(!*name || !strcmp(c->sni_name, name))
+            return SSL_CLIENT_HELLO_SUCCESS;
+        s_log(LOG_WARNING, "SNI: hostname changed during handshake");
+        *ad=SSL_AD_ILLEGAL_PARAMETER;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
 
-    /* handle trivial cases first */
+    c->sni_name=str_dup(name);
+    if(sni_route(c, name) || sni_bind_session(c)) {
+        *ad=SSL_AD_INTERNAL_ERROR;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/* Decode the single RFC 6066 host_name entry accepted by OpenSSL.
+ * Although RFC 6066 allows other name types, OpenSSL requires the
+ * ServerNameList to contain only one host_name entry and rejects any
+ * additional entries.  Match its parser so early routing cannot accept
+ * a ClientHello that OpenSSL will later reject.  Empty hostnames and
+ * absent extensions both produce an empty result. */
+NOEXPORT int client_hello_name(SSL *ssl, char *name) {
+    const unsigned char *ext;
+    size_t len, i;
+
+    name[0]='\0';
+    if(!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_server_name, &ext, &len))
+        return 0;
+    if(len<5 || len>5+TLSEXT_MAXLEN_host_name ||
+            256U*ext[0]+ext[1]!=len-2 || ext[2]!=TLSEXT_NAMETYPE_host_name ||
+            256U*ext[3]+ext[4]!=len-5 || memchr(ext+5, 0, len-5))
+        return 1;
+    for(i=0; i<len-5; ++i) {
+        unsigned char ch=ext[5+i];
+
+        name[i]=(char)(ch>='A' && ch<='Z' ? ch+('a'-'A') : ch);
+    }
+    name[i]='\0';
+    return 0;
+}
+
+/* OpenSSL checks the session ID context for tickets as well as cached
+ * sessions.  Set it before session lookup, not in the servername callback.
+ * Each complete C string includes its delimiter; the binary prefix cannot
+ * match the old (possibly truncated) section name. */
+NOEXPORT int sni_bind_session(CLI *c) {
+    unsigned char id[2+EVP_MAX_MD_SIZE]={0, 1};
+    const char *error=NULL;
+
+    if(session_resume_enabled(c)) {
+        const char *primary=c->primary->servname, *service=c->opt->servname;
+        EVP_MD_CTX *md=EVP_MD_CTX_new();
+        unsigned int len;
+        int ok;
+
+        ok=md && EVP_DigestInit_ex(md, EVP_sha256(), NULL) &&
+            EVP_DigestUpdate(md, primary, strlen(primary)+1) &&
+            EVP_DigestUpdate(md, service, strlen(service)+1) &&
+            EVP_DigestUpdate(md, c->sni_name, strlen(c->sni_name)+1) &&
+            EVP_DigestFinal_ex(md, id+2, &len) && len>=SSL_MAX_SID_CTX_LENGTH-2;
+        EVP_MD_CTX_free(md);
+        if(!ok)
+            error="SNI: failed to compute session ID context digest";
+    } else {
+        /* Suppressing new tickets alone does not reject cached sessions. */
+        id[1]=0;
+        if(RAND_bytes(id+2, SSL_MAX_SID_CTX_LENGTH-2)<=0)
+            error="SNI: failed to generate random session ID context";
+        else if(!SSL_set_num_tickets(c->ssl, 0))
+            error="SNI: failed to suppress session tickets";
+        (void)SSL_set_options(c->ssl, SSL_OP_NO_TICKET);
+    }
+    if(!error) {
+        if(SSL_set_session_id_context(c->ssl, id, SSL_MAX_SID_CTX_LENGTH))
+            return 0;
+        error="SNI: failed to set session ID context";
+    }
+    if(ERR_peek_error())
+        ssl_error(c, error);
+    else
+        s_log(LOG_ERR, "%s", error);
+    return 1;
+}
+#endif /* USE_EARLY_SNI */
+
+NOEXPORT int servername_cb(SSL *ssl, int *ad, void *arg) {
+    CLI *c=SSL_get_ex_data(ssl, index_ssl_cli);
+    const char *name;
+
+    (void)arg; /* squash the unused parameter warning */
+#ifdef USE_EARLY_SNI
+    if(!SSL_is_dtls(ssl) && c->primary->servername_list_head) {
+        /* Only acknowledge the ClientHello name. Older OpenSSL may return
+         * the session's hostname instead on PSK handshakes. */
+        if(!c->sni_name) {
+            s_log(LOG_ERR, "SNI: missing ClientHello routing decision");
+            *ad=SSL_AD_INTERNAL_ERROR;
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        return *c->sni_name ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+    }
+#endif
     if(!c->opt->servername_list_head) {
         s_log(LOG_DEBUG, "SNI: no virtual services defined");
         return SSL_TLSEXT_ERR_OK;
     }
-    if(!servername) {
+#if defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_NO_TLS1_3)
+    if(SSL_version(ssl)==TLS1_3_VERSION) {
+        /* LibreSSL currently issues no TLS 1.3 tickets.  Request none,
+         * but fail closed independently if it ever reports resumption. */
+        if(SSL_session_reused(ssl)) {
+            s_log(LOG_WARNING, "SNI: unexpected TLS 1.3 resumption on LibreSSL");
+            *ad=SSL_AD_HANDSHAKE_FAILURE;
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        if(!SSL_set_num_tickets(ssl, 0)) {
+            *ad=SSL_AD_INTERNAL_ERROR;
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+    }
+#endif
+    name=SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if(sni_route(c, name)) {
+        *ad=SSL_AD_INTERNAL_ERROR;
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return name ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+}
+
+/* The primary's SNI list holds a reference to each target across reloads. */
+NOEXPORT int sni_route(CLI *c, const char *name) {
+    SERVERNAME_LIST *list;
+    SSL_CTX *ctx;
+
+    if(!name || !*name) {
         s_log(LOG_NOTICE, "SNI: no servername received");
-        return SSL_TLSEXT_ERR_NOACK;
+        return 0;
     }
 
     /* find a matching section */
-    s_log(LOG_INFO, "SNI: requested servername: %s", servername);
+    s_log(LOG_INFO, "SNI: requested servername: %s", name);
     for(list=c->opt->servername_list_head; list; list=list->next)
-        if(matches_wildcard(servername, list->servername))
+        if(matches_wildcard(name, list->servername))
             break;
     if(!list) {
-        s_log(LOG_ERR, "SNI: no pattern matched servername: %s", servername);
-        return SSL_TLSEXT_ERR_OK;
+        s_log(LOG_ERR, "SNI: no pattern matched servername: %s", name);
+        return 0;
     }
     s_log(LOG_DEBUG, "SNI: matched pattern: %s", list->servername);
 
     /* switch to the new section */
-#ifndef USE_FORK
-    (void)service_up_ref(list->opt);
-    service_free(c->opt);
-#endif
+    ctx=list->opt->ctx;
+    if(!SSL_set_SSL_CTX(c->ssl, ctx)) {
+        ssl_error(c, "SSL_set_SSL_CTX");
+        return 1;
+    }
     c->opt=list->opt;
-    (void)SSL_set_SSL_CTX(ssl, c->opt->ctx);
-    SSL_set_verify(ssl, SSL_CTX_get_verify_mode(c->opt->ctx),
-        SSL_CTX_get_verify_callback(c->opt->ctx));
+    SSL_set_verify(c->ssl, SSL_CTX_get_verify_mode(ctx),
+        SSL_CTX_get_verify_callback(ctx));
+#if defined(USE_EARLY_SNI) && !defined(OPENSSL_NO_PSK)
+    /* SSL_new() copied the callback from the primary context. */
+    if(c->sni_name)
+        SSL_set_psk_server_callback(c->ssl, c->opt->psk_keys ? psk_server_callback : NULL);
+#endif
     s_log(LOG_NOTICE, "SNI: switched to service [%s]", c->opt->servname);
 #ifdef USE_LIBWRAP
     libwrap_auth(c); /* retry on a service switch */
 #endif /* USE_LIBWRAP */
-    return SSL_TLSEXT_ERR_OK;
+    return 0;
 }
-/* TLSEXT callback return codes:
- *  - SSL_TLSEXT_ERR_OK
- *  - SSL_TLSEXT_ERR_ALERT_WARNING
- *  - SSL_TLSEXT_ERR_ALERT_FATAL
- *  - SSL_TLSEXT_ERR_NOACK */
 
 NOEXPORT int matches_wildcard(const char *servername, const char *pattern) {
     if(!servername || !pattern)
@@ -1599,9 +1740,11 @@ NOEXPORT int load_objects_from_store(SSL_CTX *ctx, const char *uri,
     ERR_clear_error(); /* PROV_R_MISSING_CONFIG_DATA OpenSSL 3.5.0 */
     for(;;) {
         OSSL_STORE_CTX *store_ctx;
+        int store_opened=0;
 
         store_ctx=OSSL_STORE_open(uri, ui_stunnel, &cb_data, NULL, NULL);
         if(store_ctx) {
+            store_opened=1;
             while(!OSSL_STORE_eof(store_ctx)) {
                 OSSL_STORE_INFO *object=OSSL_STORE_load(store_ctx);
                 int store_type;
@@ -1666,6 +1809,13 @@ NOEXPORT int load_objects_from_store(SSL_CTX *ctx, const char *uri,
         s_log(LOG_DEBUG, "Cached password cleared");
 
         if(!ui_retry()) { /* process the error queue first */
+            unsigned long version=OpenSSL_version_num();
+
+            if(store_opened && version>=0x30000000UL && version<0x30000050UL)
+                s_log(LOG_NOTICE, "%s has a known limitation when loading "
+                    "non-exportable keys from external providers "
+                    "(fixed in OpenSSL 3.0.5, PR #17554)",
+                    OpenSSL_version(OPENSSL_VERSION));
             s_log(LOG_ERR, "Unrecoverable error: giving up");
             break;
         }
@@ -1953,54 +2103,57 @@ NOEXPORT int decrypt_session_ticket_cb(SSL *ssl, SSL_SESSION *sess,
 #if OPENSSL_VERSION_NUMBER>=0x10000000L
 NOEXPORT int ssl_tlsext_ticket_key_cb(SSL *ssl, unsigned char *key_name,
         unsigned char *iv, EVP_CIPHER_CTX *ctx, HMAC_CTX *hctx, int enc) {
-    CLI *c;
+    CLI *c=SSL_get_ex_data(ssl, index_ssl_cli);
+    const SERVICE_OPTIONS *opt=c->opt;
     const EVP_CIPHER *cipher;
-    int iv_len;
 
-    (void)key_name; /* squash the unused parameter warning */
     s_log(LOG_DEBUG, "Session ticket processing callback");
-
-    c=SSL_get_ex_data(ssl, index_ssl_cli);
-    if(!HMAC_Init_ex(hctx, (const unsigned char *)(c->opt->ticket_mac->key_val),
-        c->opt->ticket_mac->key_len, EVP_sha256(), NULL)) {
+#ifdef USE_EARLY_SNI
+    /* OpenSSL uses the listener's callback after an SNI switch. Share
+     * its keys only when early SNI also binds sessions to the service. */
+    if(c->sni_name && !opt->ticket_key)
+        opt=c->primary;
+#endif
+    if(!opt->ticket_key || !opt->ticket_mac) {
+        s_log(LOG_WARNING, "No session ticket key pair configured");
+        return 0; /* decline the ticket */
+    }
+    if(!HMAC_Init_ex(hctx, (const unsigned char *)opt->ticket_mac->key_val,
+        opt->ticket_mac->key_len, EVP_sha256(), NULL)) {
         s_log(LOG_ERR, "HMAC_Init_ex failed");
         return -1;
     }
-    if(c->opt->ticket_key->key_len == 16)
-        cipher=EVP_aes_128_cbc();
-    else /* c->opt->ticket_key->key_len == 32 */
-        cipher=EVP_aes_256_cbc();
-    if(enc) { /* create new session */
-        /* EVP_CIPHER_iv_length() returns 16 for either cipher EVP_aes_128_cbc() or EVP_aes_256_cbc() */
-        iv_len=EVP_CIPHER_iv_length(cipher);
-        if(RAND_bytes(iv, iv_len) <= 0) { /* RAND_bytes error */
+    cipher=opt->ticket_key->key_len==16 ? EVP_aes_128_cbc() : EVP_aes_256_cbc();
+    if(enc) {
+        /* The ticket callback supplies a 16-byte name even for a single key. */
+        (void)memset(key_name, 0, 16);
+        if(RAND_bytes(iv, EVP_CIPHER_iv_length(cipher))<=0) {
             s_log(LOG_ERR, "RAND_bytes failed");
             return -1;
         }
-        if(!EVP_EncryptInit_ex(ctx, cipher, NULL,
-            (const unsigned char *)(c->opt->ticket_key->key_val), iv)) {
-            s_log(LOG_ERR, "EVP_EncryptInit_ex failed");
-            return -1;
-        }
-    } else { /* retrieve session */
-        if(!EVP_DecryptInit_ex(ctx, cipher, NULL,
-                (const unsigned char *)(c->opt->ticket_key->key_val), iv)) {
-            s_log(LOG_ERR, "EVP_DecryptInit_ex failed");
-            return -1;
-        }
     }
-    /* By default, in TLSv1.2 and below, a new session ticket */
-    /* is not issued on a successful resumption. */
-    /* In TLSv1.3 the default behaviour is to always issue a new ticket on resumption. */
-    /* This behaviour can NOT be changed if this ticket key callback is in use! */
-    if(strcmp(SSL_get_version(c->ssl), "TLSv1.3"))
-        return 1; /* new session ticket is not issued */
-    else
-        return 2; /* session ticket should be replaced */
+    if(!EVP_CipherInit_ex(ctx, cipher, NULL,
+            (const unsigned char *)opt->ticket_key->key_val, iv, enc)) {
+        s_log(LOG_ERR, "EVP_CipherInit_ex failed");
+        return -1;
+    }
+    /* TLS 1.3 replaces the ticket on resumption; earlier versions do not. */
+    return !strcmp(SSL_get_version(ssl), "TLSv1.3") ? 2 : 1;
 }
 #endif /* OpenSSL 1.0.0 or later */
 
 /**************************************** session callbacks */
+
+/* Session resumption and external cache operations follow the effective
+ * decision.  Early SNI requires both the listener and the selected service. */
+int session_resume_enabled(const CLI *c) {
+#ifdef USE_EARLY_SNI
+    if(c->sni_name)
+        return c->primary->option.session_resume &&
+            c->opt->option.session_resume;
+#endif
+    return c->opt->option.session_resume;
+}
 
 NOEXPORT int sess_new_cb(SSL *ssl, SSL_SESSION *sess) {
     CLI *c;
@@ -2012,8 +2165,8 @@ NOEXPORT int sess_new_cb(SSL *ssl, SSL_SESSION *sess) {
 
     session_cache_save(c, sess);
 
-    if(c->opt->option.sessiond)
-        cache_new(ssl, sess);
+    if(session_resume_enabled(c) && c->opt->option.sessiond)
+        cache_new(&c->opt->sessiond_addr, sess);
 
     print_session_id("Session id", sess);
 
@@ -2145,7 +2298,7 @@ NOEXPORT SSL_SESSION *SSL_SESSION_dup(SSL_SESSION *src) {
 #endif
 
 NOEXPORT SSL_SESSION *sess_get_cb(SSL *ssl,
-#if OPENSSL_VERSION_NUMBER>=0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
+#if OPENSSL_VERSION_NUMBER>=0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
         const
 #endif
         unsigned char *key, int key_len, int *do_copy) {
@@ -2154,18 +2307,16 @@ NOEXPORT SSL_SESSION *sess_get_cb(SSL *ssl,
     s_log(LOG_DEBUG, "Get session callback");
     *do_copy=0; /* allow the session to be freed automatically */
     c=SSL_get_ex_data(ssl, index_ssl_cli);
-    if(c->opt->option.sessiond)
-        return cache_get(ssl, key, key_len);
+    if(session_resume_enabled(c) && c->opt->option.sessiond_lookup)
+        return cache_get(&c->opt->sessiond_addr, key, key_len);
     return NULL; /* no session to resume */
 }
 
 NOEXPORT void sess_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess) {
-    SERVICE_OPTIONS *opt;
+    (void)ctx; /* squash the unused parameter warning */
 
     s_log(LOG_DEBUG, "Remove session callback");
-    opt=SSL_CTX_get_ex_data(ctx, index_ssl_ctx_opt);
-    if(opt->option.sessiond)
-        cache_remove(ctx, sess);
+    cache_remove(sess);
 }
 
 /**************************************** sessiond functionality */
@@ -2176,12 +2327,33 @@ NOEXPORT void sess_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess) {
 #define CACHE_RESP_ERR    0x80U
 #define CACHE_RESP_OK     0x81U
 
-NOEXPORT void cache_new(SSL *ssl, SSL_SESSION *sess) {
+/* Only connection-private sessions are passed here: OpenSSL duplicates
+ * a cached TLS 1.3 session before new_session_cb(), and cb_dup_addr()
+ * allocates a separate copy of this ex-data slot when duplicating. */
+NOEXPORT int cache_sessiond_set(SSL_SESSION *sess, SOCKADDR_UNION *addr) {
+    SOCKADDR_UNION *copy, *old;
+    socklen_t len=sockaddr_len(addr);
+
+    copy=str_alloc_detached((size_t)len);
+    (void)memcpy(copy, addr, (size_t)len);
+    old=SSL_SESSION_get_ex_data(sess, index_session_sessiond);
+    if(!SSL_SESSION_set_ex_data(sess, index_session_sessiond, copy)) {
+        ssl_error(NULL, "SSL_SESSION_set_ex_data");
+        str_free(copy);
+        return 1;
+    }
+    str_free(old);
+    return 0;
+}
+
+NOEXPORT void cache_new(SOCKADDR_UNION *addr, SSL_SESSION *sess) {
     unsigned char *val, *val_tmp;
     ssize_t val_len;
     const unsigned char *session_id;
     unsigned int session_id_length;
 
+    if(cache_sessiond_set(sess, addr))
+        return;
     val_len=i2d_SSL_SESSION(sess, NULL);
     if(val_len<=0) {
         ssl_error(NULL, "i2d_SSL_SESSION");
@@ -2200,35 +2372,44 @@ NOEXPORT void cache_new(SSL *ssl, SSL_SESSION *sess) {
     }
 
     session_id=SSL_SESSION_get_id(sess, &session_id_length);
-    cache_transfer(SSL_get_SSL_CTX(ssl), CACHE_CMD_NEW,
+    cache_transfer(addr, CACHE_CMD_NEW,
         SSL_SESSION_get_timeout(sess),
         session_id, session_id_length, val, (size_t)val_len, NULL, NULL);
     str_free(val);
 }
 
-NOEXPORT SSL_SESSION *cache_get(SSL *ssl,
+NOEXPORT SSL_SESSION *cache_get(SOCKADDR_UNION *addr,
         const unsigned char *key, int key_len) {
     unsigned char *val=NULL;
     const unsigned char *val_tmp=NULL;
     size_t val_len=0;
     SSL_SESSION *sess;
 
-    cache_transfer(SSL_get_SSL_CTX(ssl), CACHE_CMD_GET, 0,
+    cache_transfer(addr, CACHE_CMD_GET, 0,
         key, (size_t)key_len, NULL, 0, &val, &val_len);
     if(!val)
         return NULL;
     val_tmp=val;
+    /* d2i_SSL_SESSION() creates a fresh session for setting its ex-data. */
     sess=d2i_SSL_SESSION(NULL, &val_tmp, (long)val_len);
     str_free(val);
+    if(sess && cache_sessiond_set(sess, addr)) {
+        SSL_SESSION_free(sess);
+        return NULL;
+    }
     return sess;
 }
 
-NOEXPORT void cache_remove(SSL_CTX *ctx, SSL_SESSION *sess) {
+NOEXPORT void cache_remove(SSL_SESSION *sess) {
     const unsigned char *session_id;
     unsigned int session_id_length;
+    SOCKADDR_UNION *addr;
 
+    addr=SSL_SESSION_get_ex_data(sess, index_session_sessiond);
+    if(!addr)
+        return;
     session_id=SSL_SESSION_get_id(sess, &session_id_length);
-    cache_transfer(ctx, CACHE_CMD_REMOVE, 0,
+    cache_transfer(addr, CACHE_CMD_REMOVE, 0,
         session_id, session_id_length, NULL, 0, NULL, NULL);
 }
 
@@ -2240,7 +2421,7 @@ typedef struct {
     u_char val[MAX_VAL_LEN];
 } CACHE_PACKET;
 
-NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
+NOEXPORT void cache_transfer(SOCKADDR_UNION *addr, const u_char type,
         const long timeout,
         const u_char *key, const size_t key_len,
         const u_char *val, const size_t val_len,
@@ -2251,7 +2432,6 @@ NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
     ssize_t len;
     struct timeval t;
     CACHE_PACKET *packet;
-    SERVICE_OPTIONS *section;
     const size_t packet_header_len=sizeof(CACHE_PACKET)-MAX_VAL_LEN;
     size_t packet_len;
 
@@ -2292,8 +2472,6 @@ NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
         return;
     }
 
-    /* retrieve pointer to the section structure of this ctx */
-    section=SSL_CTX_get_ex_data(ctx, index_ssl_ctx_opt);
     /* val_len was checked above; the fixed cache packet fits Winsock's int. */
     packet_len=packet_header_len+val_len;
     if(sendto(s, (void *)packet,
@@ -2301,8 +2479,7 @@ NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
             (int)
 #endif
             packet_len,
-            0, &section->sessiond_addr.sa,
-            sockaddr_len(&section->sessiond_addr))<0) {
+            0, &addr->sa, sockaddr_len(addr))<0) {
         sockerror("cache_transfer: sendto");
         (void)closesocket(s);
         str_free(packet);
@@ -2364,7 +2541,7 @@ NOEXPORT void cache_transfer(SSL_CTX *ctx, const u_char type,
 
 NOEXPORT void info_callback(const SSL *ssl, int where, int ret) {
     CLI *c;
-    SSL_CTX *ctx;
+    SSL_CTX *ctx, *cache_ctx;
     const char *state_string;
 #if OPENSSL_VERSION_NUMBER>=0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
     OSSL_HANDSHAKE_STATE state=SSL_get_state(ssl);
@@ -2444,6 +2621,7 @@ NOEXPORT void info_callback(const SSL *ssl, int where, int ret) {
             SSL_alert_desc_string_long(ret));
     } else if(where==SSL_CB_HANDSHAKE_DONE) {
         ctx=SSL_get_SSL_CTX(ssl);
+        cache_ctx=ctx;
         if(c->opt->option.client) {
             s_log(LOG_DEBUG, "%6ld client connect(s) requested",
                 SSL_CTX_sess_connect(ctx));
@@ -2452,6 +2630,10 @@ NOEXPORT void info_callback(const SSL *ssl, int where, int ret) {
             s_log(LOG_DEBUG, "%6ld client renegotiation(s) requested",
                 SSL_CTX_sess_connect_renegotiate(ctx));
         } else {
+#ifdef USE_EARLY_SNI
+            if(c->sni_name)
+                cache_ctx=c->primary->ctx;
+#endif
             s_log(LOG_DEBUG, "%6ld server accept(s) requested",
                 SSL_CTX_sess_accept(ctx));
             s_log(LOG_DEBUG, "%6ld server accept(s) succeeded",
@@ -2462,18 +2644,18 @@ NOEXPORT void info_callback(const SSL *ssl, int where, int ret) {
         /* according to the source it not only includes internal
            and external session caches, but also session tickets */
         s_log(LOG_DEBUG, "%6ld session reuse(s)",
-            SSL_CTX_sess_hits(ctx));
+            SSL_CTX_sess_hits(cache_ctx));
         if(!c->opt->option.client) { /* server session cache stats */
             s_log(LOG_DEBUG, "%6ld internal session cache item(s)",
-                SSL_CTX_sess_number(ctx));
+                SSL_CTX_sess_number(cache_ctx));
             s_log(LOG_DEBUG, "%6ld internal session cache fill-up(s)",
-                SSL_CTX_sess_cache_full(ctx));
+                SSL_CTX_sess_cache_full(cache_ctx));
             s_log(LOG_DEBUG, "%6ld internal session cache miss(es)",
-                SSL_CTX_sess_misses(ctx));
+                SSL_CTX_sess_misses(cache_ctx));
             s_log(LOG_DEBUG, "%6ld external session cache hit(s)",
-                SSL_CTX_sess_cb_hits(ctx));
+                SSL_CTX_sess_cb_hits(cache_ctx));
             s_log(LOG_DEBUG, "%6ld expired session(s) retrieved",
-                SSL_CTX_sess_timeouts(ctx));
+                SSL_CTX_sess_timeouts(cache_ctx));
         }
     } else {
         /* no additional debug information for this callback event */

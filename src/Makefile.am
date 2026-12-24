@@ -41,10 +41,9 @@ stunnel_LDFLAGS = -L$(SSLDIR)/lib64 -L$(SSLDIR)/lib -lssl -lcrypto
 edit = sed \
 	-e 's|@bindir[@]|$(bindir)|g' \
 	-e 's|@PACKAGE_VERSION[@]|$(PACKAGE_VERSION)|g'
-stunnel3 os2.mak: Makefile
+stunnel3: Makefile
 	$(edit) '$(srcdir)/$@.in' >$@
 stunnel3: $(srcdir)/stunnel3.in
-os2.mak: $(srcdir)/os2.mak.in
 
 # Unix shared library
 pkglib_LTLIBRARIES = libstunnel.la
@@ -69,10 +68,6 @@ clean-local:
 ###############################################################################
 # Remaining files to be included                                              #
 ###############################################################################
-
-dist_noinst_DATA = os2.mak
-EXTRA_DIST += os2.mak.in
-CLEANFILES += os2.mak
 
 EXTRA_DIST += $(win32_gui_sources) $(win32_cli_sources)
 EXTRA_DIST += make.bat makece.bat makew32.bat

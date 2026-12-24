@@ -219,12 +219,10 @@ typedef int                 ssize_t;
 #include <inttypes.h>
 #endif
 
-/* must be included before sys/stat.h for Ultrix */
 /* must be included before sys/socket.h for OpenBSD */
 #include <sys/types.h>   /* u_short, u_long */
 /* general headers */
 #include <stdio.h>
-/* must be included before sys/stat.h for Ultrix */
 #ifndef _WIN32_WCE
 #include <errno.h>
 #endif
@@ -251,6 +249,10 @@ typedef int                 ssize_t;
 #ifdef USE_WIN32
 
 #define HAVE_STRUCT_ADDRINFO
+#ifndef _WIN32_WCE
+#define HAVE_GETADDRINFO
+#define HAVE_GETNAMEINFO
+#endif
 #define HAVE_SNPRINTF
 /* These reserved names provide the Microsoft CRT compatibility aliases. */
 /* cppcheck-suppress misra-c2012-21.1 */
@@ -302,21 +304,6 @@ typedef int                 ssize_t;
 
 #else /* USE_WIN32 */
 
-#ifdef __INNOTEK_LIBC__
-#define socklen_t                   __socklen_t
-#define strcasecmp                  stricmp
-#define strncasecmp                 strnicmp
-#define NI_NUMERICHOST              1
-#define NI_NUMERICSERV              2
-#define get_last_socket_error()     sock_errno()
-#define set_last_socket_error(e)    ()
-#define get_last_error()            errno
-#define set_last_error(e)           (errno=(e))
-#define readsocket(s,b,n)           recv((s),(b),(n),0)
-#define writesocket(s,b,n)          send((s),(b),(n),0)
-#define closesocket(s)              close(s)
-#define ioctlsocket(a,b,c)          so_ioctl((a),(b),(c))
-#else
 #define get_last_socket_error()     errno
 #define set_last_socket_error(e)    (errno=(e))
 #define get_last_error()            errno
@@ -325,7 +312,6 @@ typedef int                 ssize_t;
 #define writesocket(s,b,n)          write((s),(b),(n))
 #define closesocket(s)              close(s)
 #define ioctlsocket(a,b,c)          ioctl((a),(b),(c))
-#endif
 
 typedef int SOCKET;
 #define INVALID_SOCKET (-1)
@@ -391,9 +377,6 @@ typedef int SOCKET;
 #ifdef HAVE_GRP_H
 #include <grp.h>
 #endif
-#ifdef __BEOS__
-#include <posix/grp.h>
-#endif
 
 #ifdef HAVE_SYS_UIO_H
 #include <sys/uio.h>    /* struct iovec */
@@ -419,15 +402,6 @@ typedef int SOCKET;
 #ifndef INADDR_LOOPBACK
 #define INADDR_LOOPBACK  (u32)0x7F000001
 #endif
-
-/* SunOS 4 */
-#if defined(sun) && !defined(__svr4__) && !defined(__SVR4)
-#define atexit(a) on_exit((a), NULL)
-extern int sys_nerr;
-extern char *sys_errlist[];
-#define strerror(num) ((num)==0 ? "No error" : \
-    ((num)>=sys_nerr ? "Unknown error" : sys_errlist[num]))
-#endif /* SunOS 4 */
 
 /* AIX does not have SOL_TCP defined */
 #ifndef SOL_TCP
@@ -513,6 +487,10 @@ extern char *sys_errlist[];
 #if OPENSSL_VERSION_NUMBER<0x10101000L
 #define OPENSSL_NO_TLS1_3
 #endif /* OpenSSL older than 1.1.1 */
+
+#if !defined(OPENSSL_NO_TLS1_3) && !defined(OPENSSL_NO_TLSEXT) && !defined(LIBRESSL_VERSION_NUMBER)
+#define USE_EARLY_SNI /* OpenSSL ClientHello callback */
+#endif
 
 #if OPENSSL_VERSION_NUMBER<0x10002000L
 #ifndef OPENSSL_NO_DTLS1_2
